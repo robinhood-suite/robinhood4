@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 
-# This file is part of RobinHood.
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# This file is part of RobinHood
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #                    alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 ################################################################################
-#                                 LUSTRE UTILS                                 #
+#                                LUSTRE UTILS                                  #
 ################################################################################
 
 get_comp_values()
@@ -199,6 +199,30 @@ get_flags()
     echo "$flags"
 }
 
+# Verify, with a single query, that the entry, identified by its name and
+# path, has all the given attribute filters
+#
+# With -o, the entry is a path relative to the mountpoint instead of a path
+# of the local tree.
+verify_entry_attributes()
+{
+    if [[ "$1" == "-o" ]]; then
+        local entry="$2"
+        local path="/$entry"
+        shift 2
+    else
+        local entry="$1"
+        local path="$(mountless_path "$entry")"
+        shift
+    fi
+
+    local name="$(basename "$entry")"
+
+    find_attribute '"ns.name":"'$name'"' \
+                   '"ns.xattrs.path":"'$path'"' \
+                   "$@"
+}
+
 verify_lustre()
 {
     if [[ "$1" == "-o" ]]; then
@@ -207,9 +231,8 @@ verify_lustre()
         local entry="$1"
     fi
 
-    local name="$(basename "$entry")"
-
-    if [ -L $entry ] || [ -b $entry ] || [ -c $entry ] || [ -p $entry ]; then
+    if [ -L $entry ] || [ -b $entry ] || [ -c $entry ] || [ -p $entry ] ||
+       [ -S $entry ]; then
         return 0
     fi
 
@@ -221,70 +244,55 @@ verify_lustre()
     local hash_type=$(lfs getdirstripe -H "$entry")
     local dir_data_layout=$(lfs getstripe -L "$entry" | xargs)
 
-    find_attribute '"ns.name":"'$name'"'
-    if [[ "$1" == "-o" ]]; then
-        find_attribute '"ns.xattrs.path":"/'$entry'"'
-    else
-        find_attribute '"ns.xattrs.path":"'$(mountless_path "$entry")'"'
-    fi
+    local -a filters=()
 
     # If the entry has multiple components but isn't mirrored, check each
     # sub-values of the components
     if [[ $n_comp != 0 && $n_mirror == 1 ]]; then
-        find_attribute '"xattrs.begin":'$(get_begin "$entry" $n_comp) \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.comp_flags":'$(get_cflags "$entry" $n_comp) \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.end":'$(get_end "$entry" $n_comp) \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.flags":'$(get_flags "$entry") \
-                       '"ns.name":"'$name'"'
+        filters+=('"xattrs.begin":'$(get_begin "$entry" $n_comp)
+                  '"xattrs.comp_flags":'$(get_cflags "$entry" $n_comp)
+                  '"xattrs.end":'$(get_end "$entry" $n_comp))
     fi
 
     # If the entry has multiple components or is mirrored, check the flags
     if [[ $n_comp != 0 || $n_mirror > 1 ]]; then
-        find_attribute '"xattrs.flags":'$(get_flags "$entry") \
-                       '"ns.name":"'$name'"'
+        filters+=('"xattrs.flags":'$(get_flags "$entry"))
     # Otherwise if the entry isn't a directory or if its default pattern for
     # child entries isn't 0 (which means a default striping for child entries
     # for that directory is set), check the flag is 0
     elif [[ ! -d $entry || $dir_data_layout != "0" ]]; then
-        find_attribute '"xattrs.flags":0' '"ns.name":"'$name'"'
+        filters+=('"xattrs.flags":0')
     fi
 
     if [ -f $entry ]; then
-        find_attribute '"xattrs.gen":'$gen '"ns.name":"'$name'"'
+        filters+=('"xattrs.gen":'$gen)
     fi
 
     # If the entry is mirrored, check the count and ids
     if [ ! -z $n_mirror ]; then
-        find_attribute '"xattrs.mirror_count":'$n_mirror '"ns.name":"'$name'"'
-        find_attribute '"xattrs.mirror_id":'$(get_mirror_id "$entry") \
-                       '"ns.name":"'$name'"'
+        filters+=('"xattrs.mirror_count":'$n_mirror
+                  '"xattrs.mirror_id":'$(get_mirror_id "$entry"))
     fi
 
     # If the entry isn't a directory or if its default pattern for
     # child entries isn't 0 (which means a default striping for child entries
     # for that directory is set), check the other Lustre sub-values
     if [[ ! -d $entry || $dir_data_layout != "0" ]]; then
-        find_attribute '"xattrs.mdt_index":'$mdt '"ns.name":"'$name'"'
-        find_attribute '"xattrs.pool":'$(get_pool "$entry" $n_comp) \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.stripe_count":'$(get_stripe_count "$entry" \
-                                                 $n_comp $n_mirror) \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.pattern":'$(get_pattern "$entry") \
-                       '"ns.name":"'$name'"'
-        find_attribute '"xattrs.stripe_size":'$(get_stripe_size "$entry" \
-                                                $n_comp $n_mirror) \
-                       '"ns.name":"'$name'"'
+        filters+=('"xattrs.mdt_index":'$mdt
+                  '"xattrs.pool":'$(get_pool "$entry" $n_comp)
+                  '"xattrs.stripe_count":'$(get_stripe_count "$entry" \
+                                             $n_comp $n_mirror)
+                  '"xattrs.pattern":'$(get_pattern "$entry")
+                  '"xattrs.stripe_size":'$(get_stripe_size "$entry" \
+                                            $n_comp $n_mirror))
     fi
 
     # Directories's OSTs are not recorded, so skip this verification
     if [ ! -d $entry ]; then
-        find_attribute '"xattrs.ost":'$(get_ost "$entry" $n_comp $n_mirror) \
-                       '"ns.name":"'$name'"'
+        filters+=('"xattrs.ost":'$(get_ost "$entry" $n_comp $n_mirror))
     fi
+
+    verify_entry_attributes "$@" "${filters[@]}"
 }
 
 ################################################################################
@@ -306,13 +314,7 @@ statx()
     local format="$1"
     local file="$2"
 
-    local stat=$(stat -c="$format" "$file")
-    if [ -z $3 ]; then
-        echo "${stat:2}"
-    else
-        stat=${stat:2}
-        echo "ibase=$3; ${stat^^}" | bc
-    fi
+    stat -c "$format" "$file"
 }
 
 verify_statx()
@@ -323,41 +325,34 @@ verify_statx()
         local entry="$1"
     fi
 
-    local name="$(basename "$entry")"
-
-    local raw_mode="$(statx +%f "$entry" 16)"
+    local raw_stats="$(stat -c %f "$entry")"
+    local raw_mode="$(echo "ibase=16; ${raw_stats^^}" | bc)"
     local type=$((raw_mode & 00170000))
     local mode=$((raw_mode & ~00170000))
 
-    find_attribute '"ns.name":"'$name'"'
-    if [[ "$1" == "-o" ]]; then
-        find_attribute '"ns.xattrs.path":"/'$entry'"'
-    else
-        find_attribute '"ns.xattrs.path":"'$(mountless_path "$entry")'"'
+    local -a filters=()
+
+    if [ -c $entry ] || [ -S $entry ]; then
+        verify_entry_attributes "$@"
+        return 0
     fi
 
-    find_attribute '"statx.atime.sec":NumberLong("'$(statx +%X "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.atime.nsec":0' '"ns.name":"'$name'"'
-    find_attribute '"statx.ctime.sec":NumberLong("'$(statx +%Z "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.ctime.nsec":0' '"ns.name":"'$name'"'
-    find_attribute '"statx.mtime.sec":NumberLong("'$(statx +%Y "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.mtime.nsec":0' '"ns.name":"'$name'"'
-    find_attribute '"statx.btime.nsec":0' '"ns.name":"'$name'"'
-    find_attribute '"statx.blksize":'$(statx +%o "$entry") \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.blocks":NumberLong("'$(statx +%b "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.nlink":'$(statx +%h "$entry") \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.ino":NumberLong("'$(statx +%i "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.gid":'$(statx +%g "$entry") '"ns.name":"'$name'"'
-    find_attribute '"statx.uid":'$(statx +%u "$entry") '"ns.name":"'$name'"'
-    find_attribute '"statx.size":NumberLong("'$(statx +%s "$entry")'")' \
-                   '"ns.name":"'$name'"'
-    find_attribute '"statx.type":'$type '"ns.name":"'$name'"'
-    find_attribute '"statx.mode":'$mode '"ns.name":"'$name'"'
+    filters+=('"statx.atime.sec":NumberLong("'$(statx %X "$entry")'")'
+              '"statx.atime.nsec":0'
+              '"statx.ctime.sec":NumberLong("'$(statx %Z "$entry")'")'
+              '"statx.ctime.nsec":0'
+              '"statx.mtime.sec":NumberLong("'$(statx %Y "$entry")'")'
+              '"statx.mtime.nsec":0'
+              '"statx.btime.nsec":0'
+              '"statx.blksize":'$(statx %o "$entry")
+              '"statx.blocks":NumberLong("'$(statx %b "$entry")'")'
+              '"statx.nlink":'$(statx %h "$entry")
+              '"statx.ino":NumberLong("'$(statx %i "$entry")'")'
+              '"statx.gid":'$(statx %g "$entry")
+              '"statx.uid":'$(statx %u "$entry")
+              '"statx.size":NumberLong("'$(statx %s "$entry")'")'
+              '"statx.type":'$type
+              '"statx.mode":'$mode)
+
+    verify_entry_attributes "$@" "${filters[@]}"
 }

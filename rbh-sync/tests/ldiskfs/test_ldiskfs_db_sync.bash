@@ -8,7 +8,7 @@
 
 test_dir=$(dirname $(readlink -e $0))
 . $test_dir/../../../utils/tests/framework.bash
-. $test_dir/../lustre/lustre_utils.bash
+. $test_dir/../../../utils/tests/verify_utils.bash
 
 rbh_sync_ldiskfs()
 {
