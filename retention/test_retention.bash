@@ -74,6 +74,159 @@ function test_set_retention
     fi
 }
 
+function test_set_retention_relative
+{
+    local file="file"
+    local attr
+
+    touch $file
+
+    # make the expected offsets below independent from the local timezone
+    # and its daylight saving time, except for the fall-back cases, which
+    # set their own
+    export TZ=UTC
+
+    # the fixed instant the fake clock is rewound to is taken in February
+    # 2009, a month that is not 31 days long, unlike January 1970, to
+    # which a buggy anchoring would resolve
+    local fake_now=1234567890
+    local stub_dir="$PWD/date_stub"
+    local real_date="$(command -v date)"
+
+    # fake 'date' answering the readings of the clock from a state file it
+    # advances by one second on every reading, so that a regression
+    # reading the clock more than once cannot store exact offsets; every
+    # other invocation is delegated to the real 'date'
+    mkdir $stub_dir
+    cat > $stub_dir/date <<EOF
+#!/bin/bash
+if [ "\$#" -eq 1 ] && [ "\$1" == "+%s" ]; then
+    now=\$(cat "$stub_dir/clock" 2>/dev/null || echo $fake_now)
+    echo \$(( now + 1 )) > "$stub_dir/clock"
+    echo "\$now"
+    exit 0
+fi
+exec "$real_date" "\$@"
+EOF
+    chmod +x $stub_dir/date
+
+    # run rbh_retention with the fake clock rewound to the fixed instant,
+    # so its first reading of the clock answers that exact instant
+    fake_rbh_retention()
+    {
+        echo $fake_now > $stub_dir/clock
+        PATH="$stub_dir:$PATH" rbh_retention "$@"
+    }
+
+    # a duration resolving before the reading would expire the entry
+    # before its last modification: it is rejected, and the retention
+    # date set beforehand is left untouched
+    assert_rejected()
+    {
+        local untouched="$(getfattr -n user.expires --only-values $file)"
+
+        fake_rbh_retention $file "$1" --relative &&
+            error "'$1' should have failed to set a relative retention date"
+
+        attr="$(getfattr -n user.expires --only-values $file)"
+        if [ "$attr" != "$untouched" ]; then
+            error "the failed retention date should have left '$untouched' on '$file', got '$attr'"
+        fi
+    }
+
+    # a non-duration expression is resolved on its own, as its distance to
+    # the current time; the distance is measured on both sides of the
+    # invocation, as the day may change in between
+    assert_resolved_from_now()
+    {
+        local expr="$1"
+        local before="$(( $(date --date="$expr" +%s) - fake_now ))"
+
+        fake_rbh_retention $file "$expr" --relative
+        attr="$(getfattr -n user.expires --only-values $file)"
+
+        local after="$(( $(date --date="$expr" +%s) - fake_now ))"
+        if [ "$attr" != "+$before" ] && [ "$attr" != "+$after" ]; then
+            error "'user.expires' value should be set at '+$before' or '+$after' for '$file', got '$attr'"
+        fi
+    }
+
+    # a duration is stored with its exact length
+    fake_rbh_retention $file "5 minutes" --relative
+    attr="$(getfattr -n user.expires --only-values $file)"
+    if [ "$attr" != "+300" ]; then
+        error "'user.expires' value should be set at '+300' for '$file', got '$attr'"
+    fi
+
+    # a zero duration is stored as the offset zero it stands for, in every
+    # spelling the duration grammar accepts
+    local expr
+    for expr in "0 seconds" "0 secs" "0 minutes" "0 mins" "0 hours" \
+                "0 days" "0 weeks" "0 fortnights" "0 months" "0 years" \
+                "now" "0 minutes ago" "0 hours 0 minutes"; do
+        fake_rbh_retention $file "$expr" --relative
+        attr="$(getfattr -n user.expires --only-values $file)"
+        if [ "$attr" != "+0" ]; then
+            error "'user.expires' value should be set at '+0' for '$file' after '$expr', got '$attr'"
+        fi
+    done
+
+    # a calendar duration keeps the length it has from the current date,
+    # and not the one it would have from a fixed one
+    fake_rbh_retention $file "1 month" --relative
+    attr="$(getfattr -n user.expires --only-values $file)"
+    if [ "$attr" != "+2419200" ]; then
+        error "'user.expires' value should be set at '+2419200' for '$file', got '$attr'"
+    fi
+
+    # a duration, a numeric date, and a date-carrying expression, all
+    # resolving before the reading, are rejected, each from its own
+    # resolution path
+    assert_rejected "-5 minutes"
+    assert_rejected 1000
+    assert_rejected "2000-01-01"
+
+    # a weekday names a day of the week, not a duration
+    assert_resolved_from_now "next thursday"
+
+    # an absolute time of day is not a duration either
+    assert_resolved_from_now "3PM"
+
+    # a numeric date is stored as its distance to the current time
+    fake_rbh_retention $file 1999999999 --relative
+    attr="$(getfattr -n user.expires --only-values $file)"
+    if [ "$attr" != "+765432109" ]; then
+        error "'user.expires' value should be set at '+765432109' for '$file', got '$attr'"
+    fi
+
+    # an infinite retention date needs no offset
+    fake_rbh_retention $file "inf" --relative
+    attr="$(getfattr -n user.expires --only-values $file)"
+    if [ "$attr" != "inf" ]; then
+        error "'user.expires' value should be set at 'inf' for '$file', got '$attr'"
+    fi
+
+    # 02:30 local occurs twice on the 2026 fall-back day, at 00:30 UTC
+    # (summer time) and at 01:30 UTC (winter time): a reading taken during
+    # either of them must resolve against the exact instant it was taken
+    # at. The timezone is given as a POSIX rule, not as a zoneinfo name,
+    # so the local time is ambiguous even on systems without the zoneinfo
+    # database, where a name would silently fall back to UTC.
+    local repeated_summer="$(date --date="2026-10-25 00:30:00" +%s)"
+    local repeated_winter="$(( repeated_summer + 3600 ))"
+
+    export TZ="CET-1CEST,M3.5.0,M10.5.0/3"
+    for reading in $repeated_summer $repeated_winter; do
+        echo $reading > $stub_dir/clock
+        PATH="$stub_dir:$PATH" rbh_retention $file "5 minutes" --relative
+        attr="$(getfattr -n user.expires --only-values $file)"
+        if [ "$attr" != "+300" ]; then
+            error "'user.expires' value should be set at '+300' for '$file' when the clock reads '$reading', got '$attr'"
+        fi
+    done
+    export TZ=UTC
+}
+
 function test_get_retention
 {
     local dir="dir"
@@ -97,6 +250,13 @@ function test_get_retention
     local attr="$(rbh_retention $dir)"
     if [[ "$attr" != *"10 minute(s)"* ]]; then
         error "'$date' value should have been converted to '10 minutes' for '$dir', got '$attr'"
+    fi
+
+    date=0
+    setfattr -n user.expires -v "+$date" $file
+    local attr="$(rbh_retention $file)"
+    if [[ "$attr" != *"0 second(s)"* ]]; then
+        error "'$date' value should have been converted to '0 second(s)' for '$file', got '$attr'"
     fi
 
     date=43200  # 12 hours
@@ -222,9 +382,9 @@ function test_rm_retention
 #                                     MAIN                                     #
 ################################################################################
 
-declare -a tests=(test_parsing test_set_retention test_get_retention
-                  test_no_retention test_config test_inf_retention
-                  test_rm_retention)
+declare -a tests=(test_parsing test_set_retention test_set_retention_relative
+                  test_get_retention test_no_retention test_config
+                  test_inf_retention test_rm_retention)
 
 tmpdir=$(mktemp --directory)
 trap "rm -r $tmpdir" EXIT

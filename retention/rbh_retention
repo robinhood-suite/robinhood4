@@ -18,6 +18,22 @@ function is_numeric
     return 0
 }
 
+function is_duration
+{
+    local retention="$1"
+
+    # date(1) accepts all of these units for a relative item, so that a
+    # zero-length duration is recognized in every spelling it can take
+    local unit='(second|sec|minute|min|hour|day|week|fortnight|month|year)s?'
+
+    re="^(now|([0-9]+ $unit( ago)?)( [0-9]+ $unit( ago)?)*)$"
+    if ! [[ $retention =~ $re ]] ; then
+        return 1
+    fi
+
+    return 0
+}
+
 function get_retention_attribute
 {
     local config_file="$RBH_CONFIG_PATH"
@@ -46,7 +62,55 @@ function rbh_set_retention
 
     local retention_attr="$(get_retention_attribute)"
 
-    if is_numeric "$retention"; then
+    # an infinite retention date is as far from the modification time as
+    # from anything else, it needs no offset: it is not relative
+    local relative=false
+    if [ ! -z "$relative_found" ] && [ "$retention" != "inf" ]; then
+        relative=true
+    fi
+
+    # the offset stored for a relative retention date is subtracted from
+    # the reading of the clock taken here: a duration is resolved against
+    # that very reading, by the anchoring below, so the clock cannot
+    # advance between its resolution and the subtraction; an expression
+    # that does not stand for a duration is resolved on its own, as its
+    # distance to the reading does not need to be exact to the second
+    local current_date
+    if $relative; then
+        current_date="$(date +%s)"
+    fi
+
+    # anchor a relative expression to an explicit rendering of the instant
+    # read above: the parsed date minus that instant is then exactly the
+    # expression's contribution, whatever the clock does in the meantime.
+    # The rendering carries the UTC offset of the reading, so that it
+    # always stands for that exact instant: without it, the sign of a
+    # relative expression would be read as the offset of a timezone, and
+    # the repeated hour of a daylight saving time fall-back would resolve
+    # to one of its two instants, whichever 'date' prefers.
+    local anchored_date
+    if $relative && ! is_numeric "$retention"; then
+        local base="$(date --date="@$current_date" '+%F %T %z')"
+
+        if ! anchored_date="$(date --date="$base $retention" +%s 2>/dev/null)"; then
+            # the expression carries its own date or time of day, so it
+            # cannot be combined with the base instant: it does not stand
+            # for a duration, let it be resolved on its own below
+            anchored_date=""
+        elif [ "$anchored_date" == "$current_date" ] && ! is_duration "$retention"; then
+            # the expression leaves the base instant unchanged: it is
+            # either a weekday name, which stands for no duration, or a
+            # zero duration, which only the shape of the input tells
+            # apart; a zero duration is kept, as the offset it stands for
+            # is exactly zero
+            anchored_date=""
+        fi
+    fi
+
+    if [ -n "$anchored_date" ]; then
+        date="$anchored_date"
+        rc=0
+    elif is_numeric "$retention"; then
         date="$(date --date="@$retention" +%s)"
         rc=$?
     elif [ "$retention" == "inf" ]; then
@@ -62,9 +126,19 @@ function rbh_set_retention
         exit $rc
     fi
 
-    if [ ! -z "$relative_found" ]; then
+    if $relative; then
+        # a retention date resolving before the reading would be stored as
+        # a negative offset, which the readers add to the modification
+        # time all the same: the entry would expire before it was last
+        # modified
+        if (( date < current_date )); then
+            echo "The retention date '$retention' resolves to a date" \
+                 "before the current time, it cannot be relative to the" \
+                 "entry's modification time"
+            exit 1
+        fi
+
         prefix="+"
-        local current_date="$(date +%s)"
         date="$(( date - current_date ))"
     fi
 
@@ -98,6 +172,11 @@ function get_complete_timedate
 
     if (( seconds != 0 )); then
         timer+=("$(printf "%d second(s)" $seconds)")
+    fi
+
+    if (( ${#timer[@]} == 0 )); then
+        # the assembly below cannot spell out an empty duration
+        timer+=("0 second(s)")
     fi
 
     local timestamp
