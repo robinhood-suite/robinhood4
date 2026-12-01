@@ -97,6 +97,7 @@ static const struct source FILE_SOURCE = {
     },
     .save_batch = NULL,
     .ack_batch = NULL,
+    .clear_acked_records = NULL,
 };
 
 struct source *

@@ -9,6 +9,7 @@
 #define RBH_FSEVENTS_SOURCE_LUSTRE_H
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <pthread.h>
 
 #include <lustre/lustreapi.h>
@@ -34,16 +35,28 @@ print_lustre_source_md(struct rbh_fsevents_metadata *fsevents_md,
 struct rbh_value_map *
 convert_lustre_source_md(struct rbh_fsevents_metadata *fsevents_md);
 
-/** This structure will contains all the information of one batch sent to
- *  enrichment. It contains the last changelog index read for that batch,
- *  the number of threads the batch was divided among
+/** This structure contains all the information of one batch (or,
+ *  without deduplication, of one changelog record) sent to enrichment. It
+ *  contains the last changelog index read for it, and the number of
+ *  acknowledgements still required before it can be cleared.
  */
 struct source_batch_node {
     struct rbh_list_node link;
-    uint64_t batch_id;             /** Id of this batch */
+    uint64_t first_batch_id;       /** Id of the first batch of the changelog
+                                    *  record (the batch itself with
+                                    *  deduplication)
+                                    */
+    uint64_t last_batch_id;        /** Id of the last batch of the changelog
+                                    *  record (the batch itself with
+                                    *  deduplication)
+                                    */
     uint64_t last_changelog_index; /** Index of the last changelog index read */
-    size_t ack_required;           /** Number of threads the batch was divided
-                                    *  among
+    size_t ack_required;           /** Number of acknowledgements still
+                                    *  required before the changelog record
+                                    *  can be cleared: one per non-empty
+                                    *  sub-batch of the batch with
+                                    *  deduplication, one per fsevent of the
+                                    *  record without
                                     */
 };
 
@@ -60,10 +73,15 @@ struct lustre_changelog_iterator {
     uint64_t last_changelog_index;
     uint64_t last_batch_changelog_index;
     uint64_t max_changelog;
-    bool empty;
+    /* Whether the changelog stream is exhausted: set when no more records
+     * can be read, reset when one is received. Read by the acknowledgers
+     * to know if the record being read may still generate new batches,
+     * hence the atomicity. */
+    _Atomic bool empty;
 
-    /* Only use without dedup, it's a reference to the current batch in the
-     * list of batches saved to avoid iterating over the list each times.
+    /* Reference to the batch of the changelog record currently being read,
+     * to avoid iterating over the list of batches each time a record
+     * generates a new fsevent.
      */
     struct source_batch_node *curr_batch;
 
@@ -88,6 +106,8 @@ void lustre_changelog_save_batch(void *source, size_t ack_required,
 
 void lustre_changelog_ack_batch(void *source, uint64_t batch_id,
                                 struct sink *sink);
+
+void lustre_changelog_clear_acked_records(void *source, struct sink *sink);
 
 const void *
 lustre_changelog_iter_next(void *iterator);

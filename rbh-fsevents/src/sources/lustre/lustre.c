@@ -81,6 +81,7 @@ lustre_changelog_iter_init(struct lustre_changelog_iterator *events,
     events->fsevents_md->changelog_read = 0;
     events->sink = sink;
     events->empty = false;
+    events->curr_batch = NULL;
 
     fsevents_md->source_md = xcalloc(1, sizeof(struct lustre_source_md));
     fsevents_md->print_source_stats = print_lustre_source_md;
@@ -173,6 +174,7 @@ static const struct source LUSTRE_SOURCE = {
     },
     .save_batch = lustre_changelog_save_batch,
     .ack_batch = lustre_changelog_ack_batch,
+    .clear_acked_records = lustre_changelog_clear_acked_records,
 };
 
 struct source *
@@ -194,6 +196,15 @@ source_from_lustre_changelog(const char *username, const char *dump_file,
     source->batch_id = 1;
     pthread_mutex_init(&source->batch_lock, NULL);
     source->source = LUSTRE_SOURCE;
+
+    /* Without a user to acknowledge the changelogs with, the source cannot
+     * acknowledge anything: leave the callbacks unset so that rbh-fsevents
+     * knows draining its queues on shutdown would be pointless. */
+    if (username == NULL) {
+        source->source.save_batch = NULL;
+        source->source.ack_batch = NULL;
+        source->source.clear_acked_records = NULL;
+    }
 
     return &source->source;
 }

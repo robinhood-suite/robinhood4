@@ -16,6 +16,7 @@
 #include <getopt.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,6 +351,11 @@ destroy_enrich_point(void)
 }
 
 static _Atomic _Bool should_stop;
+/* Id of the oldest batch that failed to be produced or processed. The
+ * sub-batches of that batch and of the newer ones can never be acknowledged
+ * anymore, so the consumers must not process them on shutdown.
+ */
+static _Atomic uint64_t failed_batch = UINT64_MAX;
 static bool done_producing = false;
 static bool skip_error = true;
 static bool estale_logs = true;
@@ -394,6 +400,19 @@ signal_shutdown(pthread_cond_t *signal)
         pthread_cond_signal(signal);
 }
 
+/* Remember the oldest batch that failed to be produced or processed, so the
+ * consumers know which sub-batches are still worth draining on shutdown.
+ */
+static void
+record_failed_batch(uint64_t batch_id)
+{
+    uint64_t oldest = atomic_load(&failed_batch);
+
+    while (batch_id < oldest &&
+           !atomic_compare_exchange_weak(&failed_batch, &oldest, batch_id))
+        continue;
+}
+
 struct consumer_info {
     struct timespec total_enrich;
     struct rbh_list_node *list;
@@ -401,6 +420,7 @@ struct consumer_info {
     pthread_cond_t signal_list;
     struct sink *sink;
     bool working;
+    bool stopped;
     pthread_mutex_t *mutex_available_for_work;
     pthread_cond_t *signal_available_for_work;
     struct rbh_fsevents_metadata *fsevents_md;
@@ -413,12 +433,13 @@ consumer_thread(void *arg) {
     struct consumer_info *cinfo = (struct consumer_info *) arg;
     struct timespec start, end, delta;
     struct rbh_node_iterator *node;
+    int save_errno;
     int rc;
 
     if (verbose)
         printf("Starting enricher/update thread: %d\n", cinfo->id);
 
-    while (!atomic_load(&should_stop)) {
+    while (true) {
         cinfo->working = false;
         pthread_cond_signal(cinfo->signal_available_for_work);
 
@@ -427,8 +448,24 @@ consumer_thread(void *arg) {
                !atomic_load(&should_stop))
             pthread_cond_wait(&cinfo->signal_list, &cinfo->mutex_list);
 
-        if ((rbh_list_empty(cinfo->list) && done_producing) ||
-            atomic_load(&should_stop)) {
+        /* Stop when this consumer's queue is empty: on shutdown, the
+         * sub-batches it was already assigned still have to be enriched and
+         * acknowledged, or the changelog records of the batches preceding
+         * the failing one would never be cleared.
+         */
+        if (rbh_list_empty(cinfo->list) &&
+            (done_producing || atomic_load(&should_stop))) {
+            pthread_mutex_unlock(&cinfo->mutex_list);
+            errno = ENODATA;
+            break;
+        }
+
+        /* A source that cannot acknowledge anything has no reason to drain
+         * its queue on shutdown: the queued sub-batches are replayed on the
+         * next run, so enriching them would only delay the exit of the
+         * failed run.
+         */
+        if (source->ack_batch == NULL && atomic_load(&should_stop)) {
             pthread_mutex_unlock(&cinfo->mutex_list);
             errno = ENODATA;
             break;
@@ -438,17 +475,36 @@ consumer_thread(void *arg) {
         node = consumer_get_iterator(cinfo->list);
         pthread_mutex_unlock(&cinfo->mutex_list);
 
+        /* On shutdown, do not drain the sub-batches of the failed batch and
+         * of the newer ones: a sub-batch of the failed batch will never be
+         * processed, so they can only be replayed on the next run.
+         * Enriching them would delay the exit for nothing, and acknowledging
+         * them could clear the changelog records of changes that were not
+         * all applied.
+         */
+        if (atomic_load(&should_stop) &&
+            node->batch_id >= atomic_load(&failed_batch)) {
+            rbh_iter_destroy(node->enricher);
+            free(node);
+            errno = ENODATA;
+            break;
+        }
+
         rc = clock_gettime(CLOCK_REALTIME, &start);
         if (rc) {
             fprintf(stderr,
                     "Enricher/update thread %d failed to get start time\n",
                     cinfo->id);
+            record_failed_batch(node->batch_id);
+            signal_shutdown(cinfo->signal_available_for_work);
             rbh_iter_destroy(node->enricher);
             free(node);
             break;
         }
 
         if (sink_process(cinfo->sink, node->enricher)) {
+            record_failed_batch(node->batch_id);
+            signal_shutdown(cinfo->signal_available_for_work);
             rbh_iter_destroy(node->enricher);
             free(node);
             break;
@@ -459,6 +515,8 @@ consumer_thread(void *arg) {
             fprintf(stderr,
                     "Enricher/update thread %d failed to get end time\n",
                     cinfo->id);
+            record_failed_batch(node->batch_id);
+            signal_shutdown(cinfo->signal_available_for_work);
             rbh_iter_destroy(node->enricher);
             free(node);
             break;
@@ -467,12 +525,40 @@ consumer_thread(void *arg) {
         delta = timespec_sub(end, start);
         rbh_timespec_atomic_accumulate(cinfo->fsevents_md, delta);
 
-        if (source->ack_batch != NULL)
+        /* Acknowledge only the batches that precede the first failure: a
+         * sub-batch at or after it may have been pulled before the failure
+         * was signaled, and acknowledging it could clear the changelog
+         * records of changes that were not all applied.
+         */
+        if (source->ack_batch != NULL &&
+            node->batch_id < atomic_load(&failed_batch))
             source->ack_batch(source, node->batch_id, cinfo->sink);
 
         rbh_iter_destroy(node->enricher);
         free(node);
     }
+
+    /* The errno set when the loop exited is the exit status of the thread:
+     * destroying the remaining sub-batches may modify it, so restore it
+     * once they are freed.
+     */
+    save_errno = errno;
+
+    /* Destroy the sub-batches that will not be processed: they were either
+     * abandoned after a failure, or are not worth draining on shutdown.
+     * The consumer is marked as stopped under the same lock, so that the
+     * producer does not assign it sub-batches that would never be
+     * processed.
+     */
+    pthread_mutex_lock(&cinfo->mutex_list);
+    while (!rbh_list_empty(cinfo->list)) {
+        node = consumer_get_iterator(cinfo->list);
+        rbh_iter_destroy(node->enricher);
+        free(node);
+    }
+    cinfo->stopped = true;
+    pthread_mutex_unlock(&cinfo->mutex_list);
+    errno = save_errno;
 
     if (verbose)
         printf("Ending enricher/update thread: %d\n", cinfo->id);
@@ -531,6 +617,7 @@ setup_producer_consumers(struct rbh_mut_iterator **deduplicator,
         pthread_cond_init(&cinfo->signal_list, NULL);
         cinfo->sink = sink[i];
         cinfo->working = false;
+        cinfo->stopped = false;
         cinfo->mutex_available_for_work = mutex_available_for_work;
         cinfo->signal_available_for_work = signal_available_for_work;
         cinfo->fsevents_md = fsevents_md;
@@ -622,11 +709,21 @@ producer_thread(struct rbh_mut_iterator *deduplicator,
                 goto end;
             }
 
-            pthread_mutex_lock(&cinfos[sub_batch->index].mutex_list);
-            add_iterators_to_consumer(cinfos[sub_batch->index].list,
-                                      sub_batch->fsevents, batch_id);
-            pthread_cond_signal(&cinfos[sub_batch->index].signal_list);
-            pthread_mutex_unlock(&cinfos[sub_batch->index].mutex_list);
+            struct consumer_info *cinfo = &cinfos[sub_batch->index];
+
+            pthread_mutex_lock(&cinfo->mutex_list);
+            /* The consumer has already stopped: destroy the sub-batch
+             * instead of adding it to a queue that will never be
+             * processed. */
+            if (cinfo->stopped) {
+                pthread_mutex_unlock(&cinfo->mutex_list);
+                rbh_iter_destroy(sub_batch->fsevents);
+                continue;
+            }
+            add_iterators_to_consumer(cinfo->list, sub_batch->fsevents,
+                                      batch_id);
+            pthread_cond_signal(&cinfo->signal_list);
+            pthread_mutex_unlock(&cinfo->mutex_list);
         }
 
         rbh_mut_iter_destroy(batch);
@@ -643,6 +740,11 @@ end:
         fprintf(stderr, "Could not get the next batch of fsevents\n");
 
     if (rc || errno != ENODATA) {
+        /* The batch that could not be produced, or that was only partially
+         * distributed, will never be acknowledged: remember it so the
+         * consumers do not drain it nor any newer batch on shutdown.
+         */
+        record_failed_batch(batch_id);
         signal_shutdown(NULL);
         return -1;
     }
@@ -702,6 +804,13 @@ feed(struct sink **sink, struct source *source,
 
     /* Cleanup the producer and consumers */
     cleanup_producer_consumers(deduplicator, cinfos, consumers);
+
+    /* Every worker is done: no sink is in use anymore, and no new batch
+     * will be saved. Let the source do the acknowledgement work that no
+     * batch acknowledgement triggered, e.g. clear the changelog records
+     * that were still being read. */
+    if (source->clear_acked_records != NULL)
+        source->clear_acked_records(source, sink[0]);
 
     pthread_cond_destroy(&signal_available_for_work);
     pthread_mutex_destroy(&mutex_available_for_work);

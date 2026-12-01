@@ -32,6 +32,12 @@ struct source {
      *  changelogs for Lustre).
      */
     void (*ack_batch)(void *source, uint64_t batch_id, struct sink *sink);
+
+    /** Callback called at the end of the run, once every worker stopped, to
+     *  do the acknowledgement work that no batch acknowledgement triggered
+     *  (cf. clear the changelogs of the fully processed records for Lustre).
+     */
+    void (*clear_acked_records)(void *source, struct sink *sink);
 };
 
 struct source *

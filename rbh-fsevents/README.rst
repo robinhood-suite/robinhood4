@@ -173,8 +173,11 @@ which to do the acknowledgment.
 When acknowledgement is enabled, rbh-fsevents saves its progress state so it
 can resume processing changelogs after a restart. This is particularly useful
 when other external readers consume the same MDT changelogs with a different
-speed of acknowledgement. rbh-fsevents guarantees that no changelog record is
-processed twice.
+speed of acknowledgement. The changelog records of the fully processed batches
+are acknowledged and are not processed again. When the processing of a batch
+fails, rbh-fsevents stops without acknowledging that batch nor any newer one:
+their records are processed again on the next run, even those whose fsevents
+had already been applied.
 
 .. code:: bash
 

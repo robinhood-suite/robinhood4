@@ -746,6 +746,10 @@ retry:
         return NULL;
     }
 
+    /* A record was received: the changelog stream is not exhausted
+     * anymore. */
+    records->empty = false;
+
     records->last_changelog_index = record->cr_index;
     records->fsevents_md->changelog_read++;
 
