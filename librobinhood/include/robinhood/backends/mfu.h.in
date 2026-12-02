@@ -65,10 +65,4 @@ struct rbh_mut_iterator *
 rbh_mpi_file_mfu_iter_new(struct rbh_metadata *metadata,
                           mfu_flist flist, size_t prefix_len);
 
-void
-rbh_mpi_initialize(void);
-
-void
-rbh_mpi_finalize(void);
-
 #endif

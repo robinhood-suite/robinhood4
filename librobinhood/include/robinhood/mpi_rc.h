@@ -24,30 +24,25 @@
  * librobinhood to keep things modular.
  */
 
-void
-rbh_add_custom_initialize(int (*custom_initialize)(void));
-
-void
-rbh_add_custom_finalize(int (*custom_finalize)(void));
-
-void
-rbh_mpi_initialize(void);
-
-void
-rbh_mpi_finalize(void);
-
 /**
  * Atomically increment the number of MPI references.
- * Call \p init on the first increment.
+ * Call \p init on the first increment and register \p fini as the teardown
+ * to run when the reference count drops back to 0.
+ *
+ * The teardown that runs is the one registered by the first MPI user, so
+ * that whatever it set up on top of MPI (e.g. a library initialized after
+ * MPI) is always torn down before MPI stops, whichever plugin releases the
+ * last reference.
  */
 void
-rbh_mpi_inc_ref(void (*init)(void));
+rbh_mpi_inc_ref(void (*init)(void), void (*fini)(void));
 
 /**
  * Atomically decrement the number of MPI references.
- * Call \p fini when the ref count drops to 0.
+ * Run the teardown registered on the first increment when the ref count
+ * drops to 0.
  */
 void
-rbh_mpi_dec_ref(void (*fini)(void));
+rbh_mpi_dec_ref(void);
 
 #endif

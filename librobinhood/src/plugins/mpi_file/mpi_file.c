@@ -556,11 +556,43 @@ rbh_mpi_file_backend_new(const struct rbh_backend_plugin *self,
     return &mpi_file->backend;
 }
 
+/* MPI lifecycle callbacks for rbh_mpi_inc_ref()/rbh_mpi_dec_ref(): set MFU
+ * up after MPI starts, and tear it down before MPI stops. The teardown is
+ * the one registered by the first MPI user, so MFU is finalized even if
+ * another plugin releases the last MPI reference.
+ */
+static void
+mfu_mpi_init(void)
+{
+    int initialized;
+
+    MPI_Initialized(&initialized);
+    if (!initialized)
+        MPI_Init(NULL, NULL);
+
+    mfu_init();
+}
+
+static void
+mfu_mpi_fini(void)
+{
+    int initialized;
+    int finalized;
+
+    /* Prevents finalizing twice MPI if we use two backends with MPI */
+    MPI_Initialized(&initialized);
+    MPI_Finalized(&finalized);
+
+    if (initialized && !finalized) {
+        mfu_finalize();
+        MPI_Finalize();
+    }
+}
+
 void
 rbh_mpi_file_plugin_destroy(void)
 {
-    rbh_add_custom_finalize(mfu_finalize);
-    rbh_mpi_dec_ref(rbh_mpi_finalize);
+    rbh_mpi_dec_ref();
 }
 
 int
@@ -568,8 +600,7 @@ rbh_mpi_file_plugin_init(struct rbh_backend_plugin_init_arg *arg)
 {
     (void) arg;
 
-    rbh_add_custom_initialize(mfu_init);
-    rbh_mpi_inc_ref(rbh_mpi_initialize);
+    rbh_mpi_inc_ref(mfu_mpi_init, mfu_mpi_fini);
 
     return 0;
 }

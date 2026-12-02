@@ -1,12 +1,12 @@
 %global python3_pkgversion 3.9
 
 # rpm-mpi-hooks qualifies libmpi requirements only for files installed in the
-# OpenMPI module directory; this package installs its libraries in the default
-# libdir. Filter the generated flavor-agnostic dependencies (the libmpi and
-# libmfu sonames, and the MPI requirement of the shipped robinhood.pc) and
-# rely on the explicit requirements on the qualified sonames of the AlmaLinux
-# OpenMPI and the Ocean libmfu.
-%global __requires_exclude ^libmpi\\.so.*$|^libmfu\\.so.*$|^pkgconfig\\(ompi\\)$
+# OpenMPI module directory; the MPI plugins are installed in the default
+# libdir. Filter the generated flavor-agnostic dependencies of the MPI
+# subpackages (the libmpi and libmfu sonames) and rely on the explicit
+# requirements on the qualified sonames of the AlmaLinux OpenMPI and the Ocean
+# libmfu.
+%global __requires_exclude ^libmpi\\.so.*$|^libmfu\\.so.*$
 
 # Qualified soname of the AlmaLinux OpenMPI runtime: only its module layout
 # can provide it, never a flat OpenMPI such as MOFED's. The flavor qualifier
@@ -50,9 +50,6 @@ Conflicts: robinhood
 Requires: miniyaml
 Requires: python39
 Requires: python39-yaml
-%if %{with mfu} || %{with mpi}
-Requires: %{openmpi_soname}
-%endif
 
 BuildRequires: meson
 BuildRequires: gcc
@@ -67,7 +64,7 @@ BuildRequires: miniyaml-devel
 BuildRequires: python39
 BuildRequires: python39-rpm-macros
 BuildRequires: python39-devel
-%if %{with mfu} || %{with mpi}
+%if %{with mfu} || (%{with s3} && %{with mpi})
 # Build the MPI components against the OpenMPI from AlmaLinux, like libcircle:
 # the MOFED repositories ship a conflicting OpenMPI, flat and without
 # openmpi-devel, so its module is loaded in the build section to link the
@@ -365,7 +362,7 @@ OPTS=""
     OPTS+="-Dacl=disabled "
 %endif
 
-%if %{with mfu} || %{with mpi}
+%if %{with mfu} || (%{with s3} && %{with mpi})
 %_openmpi_load
 # Abort rather than link against an ambient MPI (e.g. MOFED's flat layout),
 # which yields uninstallable dependencies: check the mpicc the environment
@@ -377,7 +374,7 @@ fi
 %endif
 %meson $OPTS
 %meson_build
-%if %{with mfu} || %{with mpi}
+%if %{with mfu} || (%{with s3} && %{with mpi})
 %_openmpi_unload
 %endif
 

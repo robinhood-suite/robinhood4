@@ -272,6 +272,39 @@ mfu_iter_next(void *_iter)
     }
 }
 
+/* MPI lifecycle callbacks for rbh_mpi_inc_ref()/rbh_mpi_dec_ref(): set MFU
+ * up after MPI starts, and tear it down before MPI stops. The teardown is
+ * the one registered by the first MPI user, so MFU is finalized even if
+ * another plugin releases the last MPI reference.
+ */
+static void
+mfu_mpi_init(void)
+{
+    int initialized;
+
+    MPI_Initialized(&initialized);
+    if (!initialized)
+        MPI_Init(NULL, NULL);
+
+    mfu_init();
+}
+
+static void
+mfu_mpi_fini(void)
+{
+    int initialized;
+    int finalized;
+
+    /* Prevents finalizing twice MPI if we use two backends with MPI */
+    MPI_Initialized(&initialized);
+    MPI_Finalized(&finalized);
+
+    if (initialized && !finalized) {
+        mfu_finalize();
+        MPI_Finalize();
+    }
+}
+
 static void
 mfu_iter_destroy(void *iterator)
 {
@@ -281,8 +314,7 @@ mfu_iter_destroy(void *iterator)
         mfu_flist_free(&iter->files);
 
     free(iter);
-    rbh_add_custom_finalize(mfu_finalize);
-    rbh_mpi_dec_ref(rbh_mpi_finalize);
+    rbh_mpi_dec_ref();
 }
 
 static const struct rbh_mut_iterator_operations MFU_ITER_OPS = {
@@ -305,8 +337,7 @@ mfu_iter_new(struct rbh_metadata *metadata, const char *root, const char *entry,
     int rank;
     int rc;
 
-    rbh_add_custom_initialize(mfu_init);
-    rbh_mpi_inc_ref(rbh_mpi_initialize);
+    rbh_mpi_inc_ref(mfu_mpi_init, mfu_mpi_fini);
 
     mfu = xmalloc(sizeof(*mfu));
 

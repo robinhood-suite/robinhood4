@@ -35,13 +35,41 @@
  |                                s3_iterator                                 |
  *----------------------------------------------------------------------------*/
 
+/* MPI lifecycle callbacks for rbh_mpi_inc_ref()/rbh_mpi_dec_ref(): start
+ * and stop MPI, unless it was already done elsewhere, e.g. by the
+ * application embedding the plugins.
+ */
+static void
+s3_mpi_init(void)
+{
+    int initialized;
+
+    MPI_Initialized(&initialized);
+    if (!initialized)
+        MPI_Init(NULL, NULL);
+}
+
+static void
+s3_mpi_fini(void)
+{
+    int initialized;
+    int finalized;
+
+    /* Prevents finalizing twice MPI if we use two backends with MPI */
+    MPI_Initialized(&initialized);
+    MPI_Finalized(&finalized);
+
+    if (initialized && !finalized)
+        MPI_Finalize();
+}
+
 static void
 s3_mpi_iter_destroy(void *iterator)
 {
     struct s3_iterator *s3_iter = iterator;
 
     s3_iter_destroy(s3_iter);
-    rbh_mpi_dec_ref(rbh_mpi_finalize);
+    rbh_mpi_dec_ref();
 }
 
 static const struct rbh_mut_iterator_operations S3_MPI_ITER_OPS = {
@@ -99,7 +127,7 @@ rbh_s3_mpi_iter_new()
     s3_iter = xmalloc(sizeof(*s3_iter));
     s3_iter->iterator = S3_MPI_ITER;
 
-    rbh_mpi_inc_ref(rbh_mpi_initialize);
+    rbh_mpi_inc_ref(s3_mpi_init, s3_mpi_fini);
     MPI_Comm_rank(MPI_COMM_WORLD, &mpi_rank);
     MPI_Comm_size(MPI_COMM_WORLD, &mpi_size);
 
