@@ -9,13 +9,21 @@
 # include "config.h"
 #endif
 
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <lustre/lustreapi.h>
 #include <linux/lustre/lustre_fid.h>
 
-#include "lustre_utils.h"
+#include <robinhood/backends/lustre.h>
+#include <robinhood/id.h>
+#include <robinhood/sstack.h>
 
-#include "source.h"
-#include "utils.h"
+#include "lustre_utils.h"
 
 /* BSON results:
  * { "statx" : { "uid" : x, "gid" : y } }
@@ -400,4 +408,157 @@ dump_changelog(struct lustre_changelog_iterator *records,
 
 dump:
     fprintf(records->dump_file, "%s\n", record_str);
+}
+
+/*----------------------------------------------------------------------------*
+ |                               source stack                                 |
+ *----------------------------------------------------------------------------*/
+
+__thread struct rbh_sstack *source_stack;
+
+static void __attribute__((destructor))
+destroy_source_stack(void)
+{
+    if (source_stack)
+        rbh_sstack_destroy(source_stack);
+}
+
+void
+flush_source_stack()
+{
+    while (true) {
+        size_t readable;
+
+        rbh_sstack_peek(source_stack, &readable);
+        if (readable == 0)
+            break;
+
+        rbh_sstack_pop(source_stack, readable);
+    }
+
+    rbh_sstack_shrink(source_stack);
+}
+
+struct rbh_value_pair *
+build_pair(const char *key, struct rbh_value *(*part_builder)(void *),
+           void *part_builder_arg)
+{
+    const struct rbh_value_pair PAIR[] = {
+        {
+            .key = key,
+            .value = part_builder != NULL ?
+                part_builder(part_builder_arg) :
+                NULL,
+        },
+    };
+    struct rbh_value_pair *pair;
+
+    if (PAIR[0].value == NULL && part_builder != NULL)
+        return NULL;
+
+    pair = RBH_SSTACK_PUSH(source_stack, NULL, sizeof(*pair));
+    memcpy(pair, PAIR, sizeof(*pair));
+
+    return pair;
+}
+
+struct rbh_value *
+build_empty_map(void *arg)
+{
+    const char *key = (const char *)arg;
+    const struct rbh_value_map MAP = {
+        .count = 1,
+        .pairs = build_pair(key, NULL, NULL),
+    };
+    const struct rbh_value ENRICH = {
+        .type = RBH_VT_MAP,
+        .map = MAP,
+    };
+    struct rbh_value *enrich;
+
+    return RBH_SSTACK_PUSH(source_stack, &ENRICH, sizeof(*enrich));
+}
+
+struct rbh_value_map
+build_enrich_map(struct rbh_value *(*part_builder)(void *),
+                 void *part_builder_arg)
+{
+    const struct rbh_value_map ENRICH = {
+        .count = 1,
+        .pairs = build_pair("rbh-fsevents", part_builder, part_builder_arg),
+    };
+
+    return ENRICH;
+}
+
+void *
+source_stack_alloc(const void *data, size_t size)
+{
+    return RBH_SSTACK_PUSH(source_stack, data, size);
+}
+
+void
+initialize_source_stack(size_t stack_size)
+{
+    source_stack = rbh_sstack_new(stack_size);
+}
+
+/*----------------------------------------------------------------------------*
+ |                              fid resolution                                |
+ *----------------------------------------------------------------------------*/
+
+struct rbh_value *
+rbh_lustre_fid2path(const char *mount_path, const struct rbh_id *parent_id,
+                    const char *name, struct rbh_sstack *values)
+{
+    const struct lu_fid *fid = rbh_lu_fid_from_id(parent_id);
+    size_t name_length = strlen(name);
+    struct rbh_value *value;
+    char fid_str[FID_LEN];
+    long long recno = 0;
+    size_t path_length;
+    int linkno = 0;
+    char *path;
+    int rc;
+
+    path = RBH_SSTACK_PUSH(values, NULL, PATH_MAX);
+
+    rc = sprintf(fid_str, DFID, PFID(fid));
+    if (rc < 0)
+        return NULL;
+
+    /* lustre path */
+    path[0] = '/';
+    rc = llapi_fid2path(mount_path, fid_str, path + 1,
+                        PATH_MAX - name_length - 2, &recno, &linkno);
+    if (rc) {
+        errno = -rc;
+        return NULL;
+    }
+
+    /* If not called on the root, llapi_fid2path_at will return "path/to",
+     * meaning we need to lead the path by a '/' and add one at its end before
+     * appending the file name, thus having "/path/to/file".
+     * But, if called on the root, it will return "/", thus having "///file" as
+     * the file path; we need to truncate the first two slashes before appending
+     * the file name.
+     */
+    if (path[1] == '/' && path[2] == 0)
+        path[0] = 0;
+
+    path_length = strlen(path);
+    /* remove the extra space left in the sstack */
+    rc = rbh_sstack_pop(values, PATH_MAX - (path_length + name_length + 2));
+    if (rc)
+        return NULL;
+
+    path[path_length] = '/';
+    strcpy(&path[path_length + 1], name);
+
+    value = RBH_SSTACK_PUSH(values, NULL, sizeof(*value));
+
+    value->type = RBH_VT_STRING;
+    value->string = path;
+
+    return value;
 }

@@ -43,6 +43,12 @@ struct posix_enricher {
     enrich_xattr_t enrich_xattr;
 };
 
+/* Load the Lustre extension the lustre fsevents enricher depends on, at most
+ * once.
+ */
+void
+lustre_fsevents_enricher_init(void);
+
 int
 lustre_enrich_fsevent(struct enricher *enricher,
                       const struct enrich_request *req,

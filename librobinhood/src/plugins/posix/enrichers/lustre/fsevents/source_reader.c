@@ -9,6 +9,7 @@
 # include "config.h"
 #endif
 
+#include <error.h>
 #include <stdlib.h>
 
 #include <robinhood/itertools.h>
@@ -17,10 +18,8 @@
 #include <lustre/lustreapi.h>
 #include <linux/lustre/lustre_fid.h>
 
-#include "lustre.h"
+#include "internals.h"
 #include "lustre_utils.h"
-
-#include "utils.h"
 
 static int
 build_statx_event(uint32_t statx_enrich_mask, struct rbh_fsevent *fsevent,

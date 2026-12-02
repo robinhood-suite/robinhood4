@@ -5,19 +5,21 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#ifndef RBH_FSEVENTS_SOURCE_LUSTRE_H
-#define RBH_FSEVENTS_SOURCE_LUSTRE_H
+#ifndef RBH_LUSTRE_FSEVENTS_INTERNALS_H
+#define RBH_LUSTRE_FSEVENTS_INTERNALS_H
 
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <pthread.h>
 
 #include <lustre/lustreapi.h>
 
 #include <robinhood/list.h>
 #include <robinhood/iterator.h>
-
-#include "source.h"
+#include <robinhood/source.h>
+#include <robinhood/stats.h>
 
 /** Use the changelog enum from Lustre to determine the number of changelogs
  *  we should handle.
@@ -64,7 +66,7 @@ struct lustre_changelog_iterator {
     struct rbh_iterator iterator;
 
     void *reader;
-    struct sink *sink;
+    struct rbh_backend *backend;
     struct rbh_iterator *fsevents_iterator;
 
     char *username;
@@ -105,9 +107,10 @@ void lustre_changelog_save_batch(void *source, size_t ack_required,
                                  bool dedup);
 
 void lustre_changelog_ack_batch(void *source, uint64_t batch_id,
-                                struct sink *sink);
+                                struct rbh_backend *backend);
 
-void lustre_changelog_clear_acked_records(void *source, struct sink *sink);
+void lustre_changelog_clear_acked_records(void *source,
+                                          struct rbh_backend *backend);
 
 const void *
 lustre_changelog_iter_next(void *iterator);

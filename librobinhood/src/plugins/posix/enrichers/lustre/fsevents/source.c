@@ -20,11 +20,11 @@
 #include <linux/lustre/lustre_fid.h>
 
 #include <robinhood/utils.h>
+#include <robinhood/backends/lustre.h>
 
-#include "lustre.h"
+#include "internals.h"
 
-#include "source.h"
-#include "utils.h"
+#include "lustre_utils.h"
 
 static const struct rbh_iterator_operations LUSTRE_CHANGELOG_ITER_OPS = {
     .next = lustre_changelog_iter_next,
@@ -43,7 +43,14 @@ lustre_changelog_get_start_idx(struct lustre_changelog_iterator *events,
     const struct rbh_value_pair *pair;
     struct rbh_value_map *info_map;
 
-    info_map = sink_get_info(events->sink, RBH_INFO_FSEVENTS_SOURCE);
+    if (events->backend == NULL)
+        /* Without a backend as destination, there is no previously stored
+         * index to resume from.
+         */
+        return 0;
+
+    info_map = rbh_backend_get_info(events->backend,
+                                    RBH_INFO_FSEVENTS_SOURCE);
     if (info_map == NULL)
         return 0;
 
@@ -71,7 +78,7 @@ lustre_changelog_iter_init(struct lustre_changelog_iterator *events,
                            const char *dump_file,
                            uint64_t max_changelog,
                            struct rbh_fsevents_metadata *fsevents_md,
-                           struct sink *sink)
+                           struct rbh_backend *backend)
 {
     const char *mdtname_index;
     int rc;
@@ -79,7 +86,7 @@ lustre_changelog_iter_init(struct lustre_changelog_iterator *events,
     events->fsevents_md = fsevents_md;
     events->max_changelog = max_changelog;
     events->fsevents_md->changelog_read = 0;
-    events->sink = sink;
+    events->backend = backend;
     events->empty = false;
     events->curr_batch = NULL;
 
@@ -178,17 +185,17 @@ static const struct source LUSTRE_SOURCE = {
 };
 
 struct source *
-source_from_lustre_changelog(const char *username, const char *dump_file,
-                             uint64_t max_changelog,
-                             struct rbh_fsevents_metadata *fsevents_md,
-                             struct sink *sink)
+rbh_lustre_source_new(const char *username, const char *dump_file,
+                      uint64_t max_changelog,
+                      struct rbh_fsevents_metadata *fsevents_md,
+                      struct rbh_backend *backend)
 {
     struct lustre_source *source;
 
     source = xmalloc(sizeof(*source));
 
     lustre_changelog_iter_init(&source->events, username, dump_file,
-                               max_changelog, fsevents_md, sink);
+                               max_changelog, fsevents_md, backend);
 
     initialize_source_stack(sizeof(struct rbh_value_pair) * (1 << 7));
     source->batch_list = xmalloc(sizeof(*source->batch_list));

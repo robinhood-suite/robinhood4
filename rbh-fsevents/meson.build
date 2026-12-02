@@ -20,21 +20,7 @@ libatomic = cc.find_library('libatomic', has_headers: ['stdatomic.h'],
 
 # Dependencies
 extra_sources = []
-extra_dependencies = []
 extra_args = []
-
-if get_option('lustre').enabled()
-    extra_sources += [
-        'src/enrichers/posix/lustre.c',
-        'src/sources/lustre/ack.c',
-        'src/sources/lustre/lustre.c',
-        'src/sources/lustre/lustre_utils.c',
-        'src/sources/lustre/source_reader.c',
-        'src/sources/lustre/stats.c',
-    ]
-    extra_args += ['-DHAVE_LUSTRE']
-    extra_dependencies += [ liblustre ]
-endif
 
 if get_option('selinux').enabled()
     extra_sources += [
@@ -60,6 +46,7 @@ fsevents_lib = static_library(
         'src/deduplicator/hash.c',
         'src/deduplicator/rbh_fsevent_utils.c',
         'src/enricher.c',
+        'src/enrichers/posix/lustre.c',
         'src/enrichers/posix/posix.c',
         'src/enrichers/posix/retention.c',
         'src/enrichers/posix/sparse.c',
@@ -67,14 +54,13 @@ fsevents_lib = static_library(
         'src/stats.c',
         'src/sources/yaml_file.c',
         'src/sources/file.c',
-        'src/sources/utils.c',
         'src/sinks/backend.c',
         'src/sinks/file.c',
     ] + extra_sources,
     include_directories: includes,
     dependencies: [
         librobinhood_dep, librbh_posix_dep, libatomic, miniyaml,
-    ] + extra_dependencies,
+    ],
     c_args: ['-DHAVE_CONFIG_H'] + extra_args,
 )
 fsevents_dep = declare_dependency(

@@ -26,8 +26,11 @@
 #include <stdatomic.h>
 
 #include <robinhood/alias.h>
+#include <robinhood/backends/lustre.h>
+#include <robinhood/backends/posix.h>
 #include <robinhood/config.h>
 #include <robinhood/list.h>
+#include <robinhood/plugin.h>
 #include <robinhood/stats.h>
 #include <robinhood/uri.h>
 #include <robinhood/utils.h>
@@ -158,6 +161,42 @@ source_from_file_uri(struct rbh_fsevents_metadata *fsevents_md,
 static struct sink **sink;
 
 static struct source *
+source_from_lustre_uri(const char *username, const char *dump_file,
+                       uint64_t max_changelog,
+                       struct rbh_fsevents_metadata *fsevents_md,
+                       struct rbh_backend *backend)
+{
+    struct source *(*source_new)(const char *, const char *, uint64_t,
+                                 struct rbh_fsevents_metadata *,
+                                 struct rbh_backend *);
+    char *extension;
+    int save_errno;
+
+    /* The changelog reader is provided by the Lustre extension of the POSIX
+     * backend, which is loaded at runtime like any other backend so that
+     * rbh-fsevents itself does not need to be built with Lustre support.
+     */
+    if (asprintf(&extension, "%s-%s-ext", RBH_POSIX_BACKEND_NAME,
+                 RBH_LUSTRE_BACKEND_NAME) < 0)
+        error(EXIT_FAILURE, ENOMEM, "asprintf");
+
+    source_new = rbh_plugin_import(extension, "rbh_lustre_source_new");
+    save_errno = errno;
+    free(extension);
+    errno = save_errno;
+
+    if (source_new == NULL) {
+        if (errno == RBH_BACKEND_ERROR)
+            error(EXIT_FAILURE, 0, "Unable to load the Lustre backend: %s",
+                  rbh_backend_error);
+        error(EXIT_FAILURE, errno, "Unable to load the Lustre backend");
+    }
+
+    return source_new(username, dump_file, max_changelog, fsevents_md,
+                      backend);
+}
+
+static struct source *
 source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
                 struct rbh_fsevents_metadata *fsevents_md)
 {
@@ -165,8 +204,6 @@ source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
     struct rbh_raw_uri *raw_uri;
     char *username;
     char *colon;
-
-    (void) dump_file;
 
     raw_uri = rbh_raw_uri_from_string(uri);
     if (raw_uri == NULL)
@@ -193,15 +230,8 @@ source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
     if (strcmp(raw_uri->path, "file") == 0) {
         source = source_from_file_uri(fsevents_md, source_from_file);
     } else if (strcmp(raw_uri->path, "lustre") == 0) {
-#ifdef HAVE_LUSTRE
-        source = source_from_lustre_changelog(username, dump_file,
-                                              max_changelog, fsevents_md,
-                                              sink[0]);
-#else
-        free(raw_uri);
-        error(EX_USAGE, EINVAL, "MDT source is not available");
-        __builtin_unreachable();
-#endif
+        source = source_from_lustre_uri(username, dump_file, max_changelog,
+                                        fsevents_md, sink[0]->backend);
     }
 
     if (source) {
@@ -532,7 +562,7 @@ consumer_thread(void *arg) {
          */
         if (source->ack_batch != NULL &&
             node->batch_id < atomic_load(&failed_batch))
-            source->ack_batch(source, node->batch_id, cinfo->sink);
+            source->ack_batch(source, node->batch_id, cinfo->sink->backend);
 
         rbh_iter_destroy(node->enricher);
         free(node);
@@ -810,7 +840,7 @@ feed(struct sink **sink, struct source *source,
      * batch acknowledgement triggered, e.g. clear the changelog records
      * that were still being read. */
     if (source->clear_acked_records != NULL)
-        source->clear_acked_records(source, sink[0]);
+        source->clear_acked_records(source, sink[0]->backend);
 
     pthread_cond_destroy(&signal_available_for_work);
     pthread_mutex_destroy(&mutex_available_for_work);

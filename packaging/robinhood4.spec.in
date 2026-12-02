@@ -443,6 +443,7 @@ fi
 %{_includedir}/robinhood/ring.h
 %{_includedir}/robinhood/ringr.h
 %{_includedir}/robinhood/serialization.h
+%{_includedir}/robinhood/source.h
 %{_includedir}/robinhood/sstack.h
 %{_includedir}/robinhood/stack.h
 %{_includedir}/robinhood/stats.h

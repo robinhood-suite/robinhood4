@@ -54,6 +54,20 @@ test_ack_no_dedup()
     fi
 }
 
+test_ack_no_backend()
+{
+    touch entry
+
+    # With a '-' sink, there is no backend to persist the last changelog
+    # index read to, but the read records still have to be acknowledged.
+    local output
+    output=$(rbh_fsevents src:lustre:"$LUSTRE_MDT"?ack-user=$userid -) ||
+        error "rbh-fsevents should have succeeded"
+
+    [[ -n "$output" ]] ||
+        error "rbh-fsevents should have output fsevents"
+}
+
 test_ack_thread()
 {
     mongo_only_test "sqlite does not support concurrent inserts"
@@ -77,7 +91,7 @@ test_ack_thread()
 #                                     MAIN                                     #
 ################################################################################
 
-declare -a tests=(test_ack test_ack_no_dedup test_ack_thread)
+declare -a tests=(test_ack test_ack_no_dedup test_ack_no_backend test_ack_thread)
 
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"

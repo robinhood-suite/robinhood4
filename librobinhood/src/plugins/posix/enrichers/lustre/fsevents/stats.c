@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#include "lustre.h"
+#include "internals.h"
 
 int
 print_lustre_source_md(struct rbh_fsevents_metadata *fsevents_md,

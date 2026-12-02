@@ -21,7 +21,6 @@
 #include "source.h"
 
 #include "yaml_file.h"
-#include "utils.h"
 
 static const void *
 yaml_fsevent_iter_next(void *iterator)
@@ -103,11 +102,11 @@ static const struct source FILE_SOURCE = {
 struct source *
 source_from_file(FILE *file)
 {
-    struct rbh_fsevent *fsevent;
-
-    initialize_source_stack(sizeof(struct rbh_value_pair) * (1 << 7));
-    fsevent = source_stack_alloc(NULL, sizeof(*fsevent));
+    /* rbh-fsevents handles a single source per run, so the fsevent the
+     * file source parses each record into can be static.
+     */
+    static struct rbh_fsevent fsevent;
 
     return yaml_fsevent_init(file, YAML_FSEVENT_ITERATOR, &FILE_SOURCE,
-                             fsevent);
+                             &fsevent);
 }

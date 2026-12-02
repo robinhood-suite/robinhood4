@@ -26,6 +26,10 @@ struct sink_operations {
 struct sink {
     const char *name;
     const struct sink_operations *ops;
+    /* The backend this sink sends the fsevents to, NULL if the sink is
+     * not backed by a backend.
+     */
+    struct rbh_backend *backend;
 };
 
 static inline int

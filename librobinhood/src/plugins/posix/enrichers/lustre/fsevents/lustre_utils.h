@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#ifndef RBH_FSEVENTS_SOURCE_LUSTRE_UTILS_H
-#define RBH_FSEVENTS_SOURCE_LUSTRE_UTILS_H
+#ifndef RBH_LUSTRE_FSEVENTS_UTILS_H
+#define RBH_LUSTRE_FSEVENTS_UTILS_H
 
 #include <lustre/lustreapi.h>
 #include <linux/lustre/lustre_fid.h>
@@ -14,7 +14,7 @@
 #include <robinhood/value.h>
 #include <robinhood/statx.h>
 
-#include "lustre.h"
+#include "internals.h"
 
 static inline time_t
 cltime2sec(uint64_t cltime)
@@ -29,6 +29,31 @@ cltime2nsec(uint64_t cltime)
     /* extract nanosecs: */
     return cltime & ((1 << 30) - 1);
 }
+
+/* The source stack is the per-thread arena the changelog records are
+ * converted to fsevents into. Its content is only valid until the next
+ * iteration of the source, as the fsevents it holds are cloned by the
+ * deduplication pool before it is flushed.
+ */
+void
+flush_source_stack();
+
+struct rbh_value_pair *
+build_pair(const char *key, struct rbh_value *(*part_builder)(void *),
+           void *part_builder_arg);
+
+struct rbh_value *
+build_empty_map(void *arg);
+
+struct rbh_value_map
+build_enrich_map(struct rbh_value *(*part_builder)(void *),
+                 void *part_builder_arg);
+
+void *
+source_stack_alloc(const void *data, size_t size);
+
+void
+initialize_source_stack(size_t stack_size);
 
 struct rbh_value *
 fill_xattrs_fid(void *arg);

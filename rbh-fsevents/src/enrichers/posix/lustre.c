@@ -8,8 +8,7 @@
 #include <errno.h>
 #include <error.h>
 #include <fcntl.h>
-#include <linux/limits.h>
-#include <lustre/lustreapi.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -23,64 +22,61 @@
 
 #include <robinhood/backend.h>
 #include <robinhood/backends/lustre.h>
+#include <robinhood/backends/posix.h>
 #include <robinhood/backends/posix_extension.h>
+#include <robinhood/plugin.h>
 #include <robinhood/utils.h>
+
+static struct rbh_value *(*lustre_fid2path)(const char *mount_path,
+                                            const struct rbh_id *parent_id,
+                                            const char *name,
+                                            struct rbh_sstack *values);
+
+static pthread_once_t lustre_fid2path_once = PTHREAD_ONCE_INIT;
+
+static void
+lustre_fid2path_init(void)
+{
+    char *extension;
+    int save_errno;
+
+    /* The fid to path resolution is provided by the Lustre extension of the
+     * POSIX backend, which is loaded at runtime like any other backend so
+     * that rbh-fsevents itself does not need to be built with Lustre
+     * support.
+     */
+    if (asprintf(&extension, "%s-%s-ext", RBH_POSIX_BACKEND_NAME,
+                 RBH_LUSTRE_BACKEND_NAME) < 0)
+        error(EXIT_FAILURE, ENOMEM, "asprintf");
+
+    lustre_fid2path = rbh_plugin_import(extension, "rbh_lustre_fid2path");
+    save_errno = errno;
+    free(extension);
+    errno = save_errno;
+
+    if (lustre_fid2path == NULL) {
+        if (errno == RBH_BACKEND_ERROR)
+            error(EXIT_FAILURE, 0, "Unable to load the Lustre backend: %s",
+                  rbh_backend_error);
+        error(EXIT_FAILURE, errno, "Unable to load the Lustre backend");
+    }
+}
+
+void
+lustre_fsevents_enricher_init(void)
+{
+    pthread_once(&lustre_fid2path_once, lustre_fid2path_init);
+}
 
 static int
 enrich_path(const char *mount_path, const struct rbh_id *id, const char *name,
             struct rbh_sstack *xattrs_values, struct rbh_value **_value)
 {
-    const struct lu_fid *fid = rbh_lu_fid_from_id(id);
-    size_t name_length = strlen(name);
-    char fid_str[FID_LEN];
-    long long recno = 0;
-    size_t path_length;
-    int linkno = 0;
-    char *path;
-    int rc;
+    pthread_once(&lustre_fid2path_once, lustre_fid2path_init);
 
-    path = RBH_SSTACK_PUSH(xattrs_values, NULL, PATH_MAX);
-
-    rc = sprintf(fid_str, DFID, PFID(fid));
-    if (rc < 0)
+    *_value = lustre_fid2path(mount_path, id, name, xattrs_values);
+    if (*_value == NULL)
         return -1;
-
-    /* lustre path */
-    // FIXME this should be moved to the lustre extension otherwise the support
-    // of lustre in rbh-fsevents is determined at compile time not by the
-    // presence of the lustre extension.
-    path[0] = '/';
-    rc = llapi_fid2path(mount_path, fid_str, path + 1,
-                        PATH_MAX - name_length - 2, &recno, &linkno);
-    if (rc) {
-        errno = -rc;
-        return -1;
-    }
-
-    /* If not called on the root, llapi_fid2path_at will return "path/to",
-     * meaning we need to lead the path by a '/' and add one at its end before
-     * appending the file name, thus having "/path/to/file".
-     * But, if called on the root, it will return "/", thus having "///file" as
-     * the file path; we need to truncate the first two slashes before appending
-     * the file name.
-     */
-    if (path[1] == '/' && path[2] == 0)
-        path[0] = 0;
-
-    path_length = strlen(path);
-    /* remove the extra space left in the sstack */
-    rc = rbh_sstack_pop(xattrs_values,
-                        PATH_MAX - (path_length + name_length + 2));
-    if (rc)
-        return -1;
-
-    path[path_length] = '/';
-    strcpy(&path[path_length + 1], name);
-
-    *_value = RBH_SSTACK_PUSH(xattrs_values, NULL, sizeof(**_value));
-
-    (*_value)->type = RBH_VT_STRING;
-    (*_value)->string = path;
 
     return 1;
 }

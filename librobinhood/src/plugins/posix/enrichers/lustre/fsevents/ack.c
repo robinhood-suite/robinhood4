@@ -91,7 +91,7 @@ void lustre_changelog_save_batch(void *source, size_t ack_required,
 
 static int
 lustre_changelog_set_last_read(void *iterator, uint64_t last_changelog_index,
-                               struct sink *sink)
+                               struct rbh_backend *backend)
 {
     struct rbh_value_pair last_read_pair, mdt_pair, fsevents_pair;
     struct lustre_changelog_iterator *records = iterator;
@@ -99,6 +99,12 @@ lustre_changelog_set_last_read(void *iterator, uint64_t last_changelog_index,
     struct rbh_value *map, *mdt_map;
     struct rbh_value_map value_map;
     int rc = 0;
+
+    if (backend == NULL)
+        /* Without a backend as destination, there is nowhere to persist
+         * the last changelog index read.
+         */
+        return 0;
 
     last_read_value = rbh_value_uint64_new(last_changelog_index);
 
@@ -117,7 +123,7 @@ lustre_changelog_set_last_read(void *iterator, uint64_t last_changelog_index,
     value_map.pairs = &fsevents_pair;
     value_map.count = 1;
 
-    rc = sink_insert_info(sink, &value_map);
+    rc = rbh_backend_insert_info(backend, &value_map);
 
     free(last_read_value);
     free(mdt_map);
@@ -133,7 +139,7 @@ lustre_changelog_set_last_read(void *iterator, uint64_t last_changelog_index,
  */
 static void
 clear_batch_node(struct lustre_source *lustre, struct source_batch_node *elem,
-                 struct sink *sink)
+                 struct rbh_backend *backend)
 {
     int rc;
 
@@ -146,7 +152,7 @@ clear_batch_node(struct lustre_source *lustre, struct source_batch_node *elem,
         error(EXIT_FAILURE, errno, "llapi_changelog_clear");
 
     rc = lustre_changelog_set_last_read(&lustre->events,
-                                        elem->last_changelog_index, sink);
+                                        elem->last_changelog_index, backend);
     if (rc < 0)
         error(EXIT_FAILURE, -rc, "Failed to set last changelog read in info");
 
@@ -160,7 +166,7 @@ clear_batch_node(struct lustre_source *lustre, struct source_batch_node *elem,
 }
 
 void lustre_changelog_ack_batch(void *source, uint64_t batch_id,
-                                struct sink *sink)
+                                struct rbh_backend *backend)
 {
     struct lustre_source *lustre = source;
     struct source_batch_node *elem, *tmp;
@@ -185,7 +191,7 @@ void lustre_changelog_ack_batch(void *source, uint64_t batch_id,
 
         if (elem->ack_required == 0 && can_clear &&
             (elem != lustre->events.curr_batch || lustre->events.empty)) {
-            clear_batch_node(lustre, elem, sink);
+            clear_batch_node(lustre, elem, backend);
         } else if (elem->ack_required > 0 ||
                    elem == lustre->events.curr_batch) {
             /* This record is not fully acknowledged, or may still generate
@@ -211,7 +217,7 @@ void lustre_changelog_ack_batch(void *source, uint64_t batch_id,
  *  and replayed on the next run.
  */
 void
-lustre_changelog_clear_acked_records(void *source, struct sink *sink)
+lustre_changelog_clear_acked_records(void *source, struct rbh_backend *backend)
 {
     struct lustre_source *lustre = source;
     struct source_batch_node *elem, *tmp;
@@ -227,7 +233,7 @@ lustre_changelog_clear_acked_records(void *source, struct sink *sink)
         if (elem->ack_required > 0)
             break;
 
-        clear_batch_node(lustre, elem, sink);
+        clear_batch_node(lustre, elem, backend);
     }
 
     pthread_mutex_unlock(&lustre->batch_lock);

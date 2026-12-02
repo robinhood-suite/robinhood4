@@ -26,6 +26,7 @@ install_headers(
     'ring.h',
     'ringr.h',
     'serialization.h',
+    'source.h',
     'sstack.h',
     'stack.h',
     'statx.h',

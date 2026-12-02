@@ -43,6 +43,11 @@ librbh_posix_lustre_ext = library(
     'rbh-posix-lustre-ext',
     sources: [
         'action.c',
+        'fsevents/ack.c',
+        'fsevents/lustre_utils.c',
+        'fsevents/source.c',
+        'fsevents/source_reader.c',
+        'fsevents/stats.c',
         'filter.c',
         'helper.c',
         'lustre.c',

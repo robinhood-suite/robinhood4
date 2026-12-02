@@ -20,15 +20,10 @@
 
 #include "sink.h"
 
-struct backend_sink {
-    struct sink sink;
-    struct rbh_backend *backend;
-};
-
 static int
 backend_sink_process(void *_sink, struct rbh_iterator *fsevents)
 {
-    struct backend_sink *sink = _sink;
+    struct sink *sink = _sink;
 
     return rbh_backend_update(sink->backend, fsevents) >= 0 ? 0 : -1;
 }
@@ -36,7 +31,7 @@ backend_sink_process(void *_sink, struct rbh_iterator *fsevents)
 static struct rbh_value_map *
 backend_sink_get_info(void *_sink, int flags)
 {
-    struct backend_sink *sink = _sink;
+    struct sink *sink = _sink;
 
     return rbh_backend_get_info(sink->backend, flags);
 }
@@ -44,7 +39,7 @@ backend_sink_get_info(void *_sink, int flags)
 static int
 backend_sink_insert_info(void *_sink, const struct rbh_value_map *value)
 {
-    struct backend_sink *sink = _sink;
+    struct sink *sink = _sink;
 
     return rbh_backend_insert_info(sink->backend, value);
 }
@@ -52,7 +47,7 @@ backend_sink_insert_info(void *_sink, const struct rbh_value_map *value)
 static int
 backend_sink_insert_stats(void *_sink, const struct rbh_value_map *value)
 {
-    struct backend_sink *sink = _sink;
+    struct sink *sink = _sink;
 
     return rbh_backend_insert_stats(sink->backend, "fsevents", value);
 }
@@ -60,7 +55,7 @@ backend_sink_insert_stats(void *_sink, const struct rbh_value_map *value)
 static void
 backend_sink_destroy(void *_sink)
 {
-    struct backend_sink *sink = _sink;
+    struct sink *sink = _sink;
 
     rbh_backend_destroy(sink->backend);
     free(sink);
@@ -82,11 +77,11 @@ static const struct sink BACKEND_SINK = {
 struct sink *
 sink_from_backend(struct rbh_backend *backend)
 {
-    struct backend_sink *sink;
+    struct sink *sink;
 
     sink = xmalloc(sizeof(*sink));
 
-    sink->sink = BACKEND_SINK;
+    *sink = BACKEND_SINK;
     sink->backend = backend;
-    return &sink->sink;
+    return sink;
 }
