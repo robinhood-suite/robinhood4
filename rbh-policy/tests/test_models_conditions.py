@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
@@ -9,6 +9,7 @@ import subprocess
 import unittest
 import ctypes
 import os
+from unittest import mock
 
 build_lib_path = os.environ.get("BUILD_LIB_PATH")
 if not build_lib_path:
@@ -187,6 +188,35 @@ class TestInvalidConditions(unittest.TestCase):
         cond = (entities.LastAccess > "nonsense")
         with self.assertRaises((TypeError, ValueError)):
             cond.to_filter()
+
+class TestUnbuildableCompositeConditions(unittest.TestCase):
+    # A condition whose filter fails to build must propagate the failure:
+    # the C combinators would otherwise wrap the NULL operand into a
+    # composite filter, which the engine treats as matching (almost)
+    # everything.
+    def test_and_propagates_failed_leaf(self):
+        cond = (entities.UID == 0) & (entities.GID == 0)
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        side_effect=[mock.sentinel.filter, None]):
+            self.assertIsNone(cond.to_filter())
+
+    def test_or_propagates_failed_leaf(self):
+        cond = (entities.UID == 0) | (entities.GID == 0)
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        side_effect=[None, mock.sentinel.filter]):
+            self.assertIsNone(cond.to_filter())
+
+    def test_not_propagates_failed_leaf(self):
+        cond = ~(entities.UID == 0)
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=None):
+            self.assertIsNone(cond.to_filter())
+
+    def test_ne_propagates_failed_leaf(self):
+        cond = entities.User != "root"
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=None):
+            self.assertIsNone(cond.to_filter())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

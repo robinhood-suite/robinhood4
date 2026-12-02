@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 import unittest
 import ctypes
 import os
+from unittest import mock
 
 build_lib_path = os.environ.get("BUILD_LIB_PATH")
 if not build_lib_path:
@@ -109,6 +110,19 @@ class TestFileClassDeclarationErrors(unittest.TestCase):
     def test_missing_target_argument(self):
         with self.assertRaises(TypeError):
             declare_fileclass(name="FaultyClass")
+
+    def test_unbuildable_filter_condition(self):
+        # A filter that fails to build (NULL) would match every entry,
+        # so declare_fileclass must refuse to register the fileclass.
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                declare_fileclass(
+                    name="FaultyClass",
+                    target=entities.Size > "100MB")
+
+        self.assertIn("FaultyClass", str(ctx.exception))
+        self.assertNotIn("FaultyClass", rbh_fileclasses)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

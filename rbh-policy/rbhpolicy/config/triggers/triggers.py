@@ -529,16 +529,22 @@ def _parse_non_negative_int(value) -> int:
         raise ValueError("threshold must be >= 0")
     return value
 
-def _build_selector_filter(builder, selectors: list[str], only_files):
+def _build_selector_filter(label, builder, selectors: list[str], only_files):
     combined = None
     for selector in selectors:
         condition = builder == selector
         selector_filter = condition.to_filter()
+        if selector_filter is None:
+            raise ValueError(f"{label}: failed to build a filter for "
+                             f"selector '{selector}'")
         combined = selector_filter if combined is None else \
             rbh.rbh_filter_or(combined, selector_filter)
 
     if only_files:
         file_only = (Type == "f").to_filter()
+        if file_only is None:
+            raise ValueError(f"{label}: failed to build the "
+                             f"file-only filter")
         return rbh.rbh_filter_and(combined, file_only)
 
     return combined
@@ -547,9 +553,11 @@ def _build_selector_stat_trigger(*, name: str, builder, raw_selectors,
                                  stat_field: int, threshold_parser,
                                  only_files=False):
     selectors = _parse_selector_list(raw_selectors)
+    label = f"{name}[{','.join(selectors)}]"
     return _DbStatComparator(
-        label=f"{name}[{','.join(selectors)}]",
-        rbh_filter=_build_selector_filter(builder, selectors, only_files),
+        label=label,
+        rbh_filter=_build_selector_filter(label, builder, selectors,
+                                          only_files),
         stat_field=stat_field,
         threshold_parser=threshold_parser,
     )

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
@@ -37,6 +37,9 @@ def declare_fileclass(*, name: str, target: LogicalCondition) -> FileClass:
 
     fc = FileClass(name, target)
     fc._filter = target.to_filter()
+    if fc._filter is None:
+        raise ValueError(f"fileclass '{name}': failed to build a filter "
+                         f"from its condition {target!r}")
     rbh_fileclasses[name] = fc
 
     return fc

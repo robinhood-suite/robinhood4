@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
@@ -10,11 +10,14 @@ import tempfile
 import shutil
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from rbhpolicy.config.config_loader import load_config, \
         CONFIG_DIR as ORIGINAL_CONFIG_DIR
 from rbhpolicy.config.fileclass import declare_fileclass
-from rbhpolicy.config.policy import declare_policy
+from rbhpolicy.config.policy import Rule, declare_policy, rbh_policies
+from rbhpolicy.config.triggers.triggers import MirrorUserFileCount
+import rbhpolicy.config.entities as entities
 from importlib import import_module
 
 class ConfigLoaderTests(unittest.TestCase):
@@ -165,6 +168,107 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(str(cm.exception),
             "Policy target must be a LogicalCondition instance, got str",
             msg="Should raise exact error for invalid Policy target type")
+
+    def test_unbuildable_policy_target(self):
+        # A filter that fails to build (NULL) would match every entry,
+        # so declare_policy must refuse to register the policy.
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                declare_policy(
+                    name="FaultyPolicy",
+                    target=entities.Size > "100MB",
+                    action="common:log",
+                    trigger=None)
+
+        self.assertIn("FaultyPolicy", str(ctx.exception))
+        self.assertNotIn("FaultyPolicy", rbh_policies)
+
+    def test_unbuildable_rule_condition(self):
+        condition = entities.Size > "100MB"
+        rule = Rule(name="faulty_rule", condition=condition)
+        # the rule's own condition is the one that fails to build,
+        # whichever order declare_policy builds the filters in
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=mock.sentinel.filter), \
+                mock.patch.object(condition, "to_filter",
+                                  return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                declare_policy(
+                    name="FaultyPolicy",
+                    target=entities.User == "root",
+                    action="common:log",
+                    trigger=None,
+                    rules=[rule])
+
+        self.assertIn("FaultyPolicy", str(ctx.exception))
+        self.assertIn("faulty_rule", str(ctx.exception))
+        self.assertNotIn("FaultyPolicy", rbh_policies)
+
+    def test_unbuildable_single_rule_condition(self):
+        condition = entities.Size > "100MB"
+        rule = Rule(name="faulty_rule", condition=condition)
+        # the rule's own condition is the one that fails to build,
+        # whichever order declare_policy builds the filters in
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        return_value=mock.sentinel.filter), \
+                mock.patch.object(condition, "to_filter",
+                                  return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                declare_policy(
+                    name="FaultyPolicy",
+                    target=entities.User == "root",
+                    action="common:log",
+                    trigger=None,
+                    rules=rule)
+
+        self.assertIn("FaultyPolicy", str(ctx.exception))
+        self.assertIn("faulty_rule", str(ctx.exception))
+        self.assertNotIn("FaultyPolicy", rbh_policies)
+
+    def test_unbuildable_composite_target(self):
+        # a composite whose second leaf fails to build must not register
+        # either: the C combinators would wrap the NULL leaf into a
+        # filter that matches (almost) everything
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        side_effect=[mock.sentinel.filter, None]):
+            with self.assertRaises(ValueError) as ctx:
+                declare_policy(
+                    name="FaultyPolicy",
+                    target=(entities.UID == 0) & (entities.GID == 0),
+                    action="common:log",
+                    trigger=None)
+
+        self.assertIn("FaultyPolicy", str(ctx.exception))
+        self.assertNotIn("FaultyPolicy", rbh_policies)
+
+    def test_unbuildable_selector_condition(self):
+        # the failure is keyed to the failing selector's own predicate,
+        # not to the position of the mock call: without the guard, a
+        # failed selector would fold a NULL leaf into the OR (matching
+        # everything) or be silently dropped
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        side_effect=lambda param: None
+                        if param == ["-user", "bob"]
+                        else mock.sentinel.filter):
+            with self.assertRaises(ValueError) as ctx:
+                MirrorUserFileCount(["alice", "bob"])
+
+        self.assertIn("MirrorUserFileCount", str(ctx.exception))
+        self.assertIn("bob", str(ctx.exception))
+
+    def test_unbuildable_file_only_filter(self):
+        # without the guard, a failed file-only filter would silently
+        # drop the files-only restriction of the trigger
+        with mock.patch("rbhpolicy.config.cpython.build_filter",
+                        side_effect=lambda param: None
+                        if param == ["-type", "f"]
+                        else mock.sentinel.filter):
+            with self.assertRaises(ValueError) as ctx:
+                MirrorUserFileCount(["alice"])
+
+        self.assertIn("MirrorUserFileCount", str(ctx.exception))
+        self.assertIn("file-only", str(ctx.exception))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

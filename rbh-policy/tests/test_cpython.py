@@ -1,10 +1,11 @@
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 import unittest
+from unittest import mock
 import ctypes
 import os
 
@@ -35,8 +36,11 @@ from rbhpolicy.config.cpython import (
     rbh_filter_free,
     set_backend,
     set_config_override,
-    config
+    config,
+    make_c_policy,
 )
+from rbhpolicy.config.policy import Policy, Rule
+import rbhpolicy.config.entities as entities
 from rbhpolicy.config.config_validator import validate_config
 
 set_backend("rbh:posix:test")
@@ -150,6 +154,38 @@ class TestConfigDSL(unittest.TestCase):
         from rbhpolicy.config import cpython
         self.assertEqual(cpython.backend, "rbh:posix:override")
         self.assertEqual(cpython.database, "rbh:mongo:override")
+
+class TestMakeCPolicy(unittest.TestCase):
+    def test_unbuildable_policy_target(self):
+        # second line of defense for the conversion layer: a policy
+        # built outside declare_policy (which already guards) must not
+        # hand a NULL filter to the C engine, where it matches every
+        # entry
+        condition = entities.Size > "100MB"
+        policy = Policy("FaultyPolicy", condition,
+                        action="common:log", trigger=None)
+        with mock.patch.object(condition, "to_filter",
+                               return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                make_c_policy(policy)
+
+        self.assertIn("FaultyPolicy", str(ctx.exception))
+        self.assertIn("target", str(ctx.exception))
+
+    def test_unbuildable_rule_condition(self):
+        # the rule's own condition is the one that fails to build,
+        # whichever order make_c_rules processes the rules in
+        condition = entities.Size > "100MB"
+        rule = Rule(name="faulty_rule", condition=condition)
+        policy = Policy("FaultyPolicy", entities.User == "root",
+                        action="common:log", trigger=None,
+                        rules=[rule])
+        with mock.patch.object(condition, "to_filter",
+                               return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                make_c_policy(policy)
+
+        self.assertIn("faulty_rule", str(ctx.exception))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

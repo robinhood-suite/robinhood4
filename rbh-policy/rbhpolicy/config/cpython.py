@@ -169,8 +169,13 @@ def make_c_rules(py_rules):
     arr = (RbhRule * len(py_rules))()
     for i, rule in enumerate(py_rules):
         kind, value = make_c_parameters(rule.action, rule.parameters)
+        rule_filter = rule.to_filter()
+        if rule_filter is None:
+            raise ValueError(f"rule '{rule.name}': failed to build a "
+                             f"filter from its condition "
+                             f"{rule.condition!r}")
         arr[i].name = rule.name.encode()
-        arr[i].filter = rule.to_filter()
+        arr[i].filter = rule_filter
         arr[i].action = (rule.action or "").encode()
 
         if kind == "delete":
@@ -186,7 +191,11 @@ def make_c_policy(py_policy):
     kind, value = make_c_parameters(py_policy.action, py_policy.parameters)
     c_policy = RbhPolicy()
     c_policy.name = py_policy.name.encode()
-    c_policy.filter = py_policy.to_filter()
+    policy_filter = py_policy.to_filter()
+    if policy_filter is None:
+        raise ValueError(f"policy '{py_policy.name}': failed to build a "
+                         f"filter from its target {py_policy.target!r}")
+    c_policy.filter = policy_filter
     c_policy.action = (py_policy.action or "").encode()
 
     if kind == "delete":

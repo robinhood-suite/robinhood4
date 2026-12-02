@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
@@ -89,12 +89,24 @@ def declare_policy(*, name: str, target, action, trigger, parameters=None,
     policy = Policy(name, target, action, trigger, parameters, rules, sort,
                     stopthreshold)
     policy._filter = target.to_filter()
+    if policy._filter is None:
+        raise ValueError(f"policy '{name}': failed to build a filter "
+                         f"from its target {target!r}")
 
     if isinstance(policy.rules, Rule):
         policy.rules._filter = policy.rules.condition.to_filter()
+        if policy.rules._filter is None:
+            raise ValueError(f"policy '{name}': rule "
+                             f"'{policy.rules.name}' failed to build a "
+                             f"filter from its condition "
+                             f"{policy.rules.condition!r}")
     elif isinstance(policy.rules, (list, tuple)):
         for rule in policy.rules:
             rule._filter = rule.condition.to_filter()
+            if rule._filter is None:
+                raise ValueError(f"policy '{name}': rule '{rule.name}' "
+                                 f"failed to build a filter from its "
+                                 f"condition {rule.condition!r}")
 
     rbh_policies[name] = policy
     caller_ns = sys._getframe(1).f_globals

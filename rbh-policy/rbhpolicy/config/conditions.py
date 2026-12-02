@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # This file is part of RobinHood
-# Copyright (C) 2025 Commissariat a l'energie atomique et aux energies
+# Copyright (C) 2026 Commissariat a l'energie atomique et aux energies
 #            alternatives
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
@@ -68,6 +68,8 @@ class SimpleCondition(LogicalCondition):
                 str(self.value))
         if self.operator_name == "ne":
             eq_filter = rbh.build_filter(param)
+            if eq_filter is None:
+                return None
             return rbh.rbh_filter_not(eq_filter)
 
         return rbh.build_filter(param)
@@ -91,7 +93,13 @@ class AndCondition(LogicalCondition):
         self.right = right
 
     def to_filter(self):
-        return rbh.rbh_filter_and(self.left.to_filter(), self.right.to_filter())
+        left = self.left.to_filter()
+        if left is None:
+            return None
+        right = self.right.to_filter()
+        if right is None:
+            return None
+        return rbh.rbh_filter_and(left, right)
 
     def __repr__(self):
         return f"({self.left!r} & {self.right!r})"
@@ -103,7 +111,13 @@ class OrCondition(LogicalCondition):
         self.right = right
 
     def to_filter(self):
-        return rbh.rbh_filter_or(self.left.to_filter(), self.right.to_filter())
+        left = self.left.to_filter()
+        if left is None:
+            return None
+        right = self.right.to_filter()
+        if right is None:
+            return None
+        return rbh.rbh_filter_or(left, right)
 
     def __repr__(self):
         return f"({self.left!r} | {self.right!r})"
@@ -115,7 +129,10 @@ class NotCondition(LogicalCondition):
         self.cond = cond
 
     def to_filter(self):
-        return rbh.rbh_filter_not(self.cond.to_filter())
+        cond = self.cond.to_filter()
+        if cond is None:
+            return None
+        return rbh.rbh_filter_not(cond)
 
     def __repr__(self):
         return f"(~({self.cond!r}))"
