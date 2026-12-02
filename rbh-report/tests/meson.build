@@ -16,6 +16,7 @@ integration_tests = [
   'test_multi_output',
   'test_output_format',
   'test_parsing',
+  'test_plans',
   'test_range',
   'test_sum',
   'test_stats',

@@ -11,6 +11,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* This backend uses libmongoc, from the "mongo-c-driver" project to interact
  * with a MongoDB database.
@@ -99,6 +100,86 @@ static const char *UINT8_TO_STR[256] = {
     "248", "249", "250", "251", "252", "253", "254", "255"
 };
 
+#define XATTR_ONSTACK_LENGTH 128
+
+/* A copy of the $match runs before the $unwind, so MongoDB can use an
+ * index for it; a $match after the $unwind only filters its output.
+ *
+ * The copy is only correct for tests that give the same answer on the
+ * whole document as on one ns element. Take a file with two hardlinks:
+ *
+ *     ns: [ {name: "a", parent: X}, {name: "b", parent: Y} ]
+ *
+ * "ns.parent == X" on the whole document means "at least one parent is
+ * X": true, the file is kept, and the $match after the $unwind keeps
+ * only its "a" element. Correct.
+ *
+ * "ns.parent != Y" on the whole document means "no parent is Y": false,
+ * "b" has parent Y. The whole file would be dropped, "a" lost. Wrong:
+ * "!=" must run after the $unwind, which keeps "a" and drops "b".
+ *
+ * filter_unsafe_as_prefilter() blocks the copy for negations (!=, NOT,
+ * "$exists: false") and for $elemMatch on ns fields; tests on other
+ * fields (id, statx.*, xattrs.*) see the same values before and after
+ * the $unwind and are always fine. Group requests (rbh-report) get the
+ * copy too: it holds the filter only. The "$ne: null" tests their
+ * $match adds on every group-by field (bson_append_rbh_filter_with_group())
+ * are negations and stay after the $unwind.
+ */
+static bool
+field_in_ns(const struct rbh_filter_field *field)
+{
+    char onstack[XATTR_ONSTACK_LENGTH];
+    char *buffer = onstack;
+    const char *path;
+    bool in_ns;
+
+    path = field2str(field, &buffer, sizeof(onstack));
+    if (path == NULL)
+        return true;
+
+    in_ns = strncmp(path, MFF_NAMESPACE ".", sizeof(MFF_NAMESPACE ".") - 1)
+        == 0;
+
+    if (buffer != onstack)
+        free(buffer);
+
+    return in_ns;
+}
+
+static bool
+filter_unsafe_as_prefilter(const struct rbh_filter *filter, bool negated)
+{
+    if (filter == NULL)
+        return false;
+
+    if (rbh_is_comparison_operator(filter->op)) {
+        /* "$exists: false" is a negation too. */
+        if (filter->op == RBH_FOP_EXISTS && !filter->compare.value.boolean)
+            negated = true;
+
+        return negated && field_in_ns(&filter->compare.field);
+    }
+
+    if (rbh_is_array_operator(filter->op))
+        /* An $elemMatch tests one single element of the array. */
+        return field_in_ns(&filter->array.field);
+
+    if (rbh_is_get_operator(filter->op))
+        return filter_unsafe_as_prefilter(filter->get.filter, negated);
+
+    if (filter->op == RBH_FOP_NOT)
+        return filter_unsafe_as_prefilter(filter->logical.filters[0],
+                                          !negated);
+
+    /* AND / OR: one unsafe child is enough. */
+    for (uint32_t i = 0; i < filter->logical.count; i++)
+        if (filter_unsafe_as_prefilter(filter->logical.filters[i], negated))
+            return true;
+
+    return false;
+}
+
 static bson_t *
 bson_pipeline_creation(const struct rbh_filter *filter,
                        const struct rbh_group_fields *group,
@@ -118,6 +199,10 @@ bson_pipeline_creation(const struct rbh_filter *filter,
     pipeline = bson_new();
 
     if (BSON_APPEND_ARRAY_BEGIN(pipeline, "pipeline", &array)
+     && (filter != NULL && !filter_unsafe_as_prefilter(filter, false) ?
+            BSON_APPEND_DOCUMENT_BEGIN(&array, UINT8_TO_STR[i], &stage) && ++i
+            && BSON_APPEND_RBH_FILTER(&stage, "$match", filter)
+            && bson_append_document_end(&array, &stage) : true)
      && BSON_APPEND_DOCUMENT_BEGIN(&array, UINT8_TO_STR[i], &stage) && ++i
      && BSON_APPEND_UTF8(&stage, "$unwind", "$" MFF_NAMESPACE)
      && bson_append_document_end(&array, &stage)
