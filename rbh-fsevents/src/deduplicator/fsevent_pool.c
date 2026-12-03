@@ -399,6 +399,7 @@ insert_partial_xattr(struct rbh_fsevent_node *cached_event,
         rbh_fsevents_map = insert_new_fsevents_map(cached_event);
         insert_new_xattrs_string_sequence(cached_event, rbh_fsevents_map,
                                           partial_xattr);
+        return;
     }
 
     xattrs_sequence = rbh_map_find(rbh_fsevents_map, "xattrs");

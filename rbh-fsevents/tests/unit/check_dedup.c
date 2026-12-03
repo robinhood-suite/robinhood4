@@ -938,6 +938,7 @@ START_TEST(dedup_xattr_merge_xattrs_with_fid)
     struct source *fake_source = NULL;
     struct rbh_fsevent fake_events[2];
     struct rbh_mut_iterator *events;
+    const struct rbh_value *sequence;
     const struct rbh_fsevent *event;
     struct sub_batch *sub_batch;
     struct rbh_id *id;
@@ -964,6 +965,16 @@ START_TEST(dedup_xattr_merge_xattrs_with_fid)
     ck_assert_int_eq(event->xattrs.count, 2);
     ck_assert_str_eq(event->xattrs.pairs[0].key, "fid");
     ck_assert_str_eq(event->xattrs.pairs[1].key, "rbh-fsevents");
+    ck_assert_int_eq(event->xattrs.pairs[1].value->type, RBH_VT_MAP);
+    ck_assert_int_eq(event->xattrs.pairs[1].value->map.count, 1);
+    ck_assert_str_eq(event->xattrs.pairs[1].value->map.pairs[0].key, "xattrs");
+
+    sequence = event->xattrs.pairs[1].value->map.pairs[0].value;
+    ck_assert_int_eq(sequence->type, RBH_VT_SEQUENCE);
+    /* each name of the sequence becomes an update of the "xattrs.<name>" path
+     * in the backend: a duplicate would make the backend reject the update */
+    ck_assert_int_eq(sequence->sequence.count, 1);
+    ck_assert_str_eq(sequence->sequence.values[0].string, "test");
 
     event = rbh_iter_next(sub_batch->fsevents);
     ck_assert_ptr_null(event);
