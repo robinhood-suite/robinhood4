@@ -96,11 +96,10 @@ declare -a tests=(test_ack test_ack_no_dedup test_ack_no_backend test_ack_thread
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
-LUSTRE_MDT=lustre-MDT0000
+acquire_mdt
 userid="$(start_changelogs "$LUSTRE_MDT")"
 
-tmpdir=$(mktemp --directory --tmpdir=$LUSTRE_DIR)
-lfs setdirstripe -D -i 0 $tmpdir
+tmpdir=$(mdt_tmpdir)
 trap -- "rm -rf '$tmpdir'; stop_changelogs '$LUSTRE_MDT' '$userid'" EXIT
 cd "$tmpdir"
 

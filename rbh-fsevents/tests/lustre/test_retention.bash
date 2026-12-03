@@ -119,14 +119,13 @@ declare -a tests=(test_retention test_config)
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
-LUSTRE_MDT=lustre-MDT0000
+acquire_mdt serial
 userid="$(start_changelogs "$LUSTRE_MDT")"
 
-tmpdir=$(mktemp --directory --tmpdir=$LUSTRE_DIR)
-lfs setdirstripe -D -i 0 $tmpdir
+tmpdir=$(mdt_tmpdir)
 trap -- "rm -rf '$tmpdir'; stop_changelogs '$LUSTRE_MDT' '$userid'" EXIT
 cd "$tmpdir"
 
 sub_setup=lustre_setup
-sub_teardown=lustre_teardown
+sub_teardown=retention_teardown
 run_tests "${tests[@]}"

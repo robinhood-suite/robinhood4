@@ -97,6 +97,8 @@ declare -a tests=(acceptance)
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
+acquire_all_mdts
+
 LUSTRE_MDT=lustre-MDT0000
 userid="$(start_changelogs "$LUSTRE_MDT")"
 

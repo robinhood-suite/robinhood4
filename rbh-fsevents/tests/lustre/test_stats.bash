@@ -85,7 +85,7 @@ test_stats()
     ln -s something blob
     touch else
     lfs setstripe -E -1 -c 2 -S 256k file
-    lfs mkdir dir
+    lfs mkdir -i $LUSTRE_MDT_INDEX dir
 
     output="$(rbh_fsevents --enrich rbh:lustre:"$LUSTRE_DIR" \
         src:lustre:"$LUSTRE_MDT" "rbh:$db:$testdb" --stats --stats-interval 0 \
@@ -133,11 +133,10 @@ declare -a tests=(test_invalid_stat_options test_stats)
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
-LUSTRE_MDT=lustre-MDT0000
+acquire_mdt
 userid="$(start_changelogs "$LUSTRE_MDT")"
 
-tmpdir=$(mktemp --directory --tmpdir=$LUSTRE_DIR)
-lfs setdirstripe -D -i 0 $tmpdir
+tmpdir=$(mdt_tmpdir)
 trap -- "rm -rf '$tmpdir'; stop_changelogs '$LUSTRE_MDT' '$userid'" EXIT
 cd "$tmpdir"
 

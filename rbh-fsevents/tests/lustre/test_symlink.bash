@@ -88,6 +88,8 @@ declare -a tests=(test_create_symlink test_create_two_entries
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
+acquire_all_mdts
+
 LUSTRE_MDT=lustre-MDT0000
 userid="$(start_changelogs "$LUSTRE_MDT")"
 

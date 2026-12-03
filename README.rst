@@ -75,6 +75,33 @@ You can also generate RPMs. For this you will need the `rpmbuild` command.
     cd builddir
     meson compile rpm
 
+Testing
+=======
+
+Run the test suite of a component with meson_:
+
+.. code:: bash
+
+    meson test -C builddir --suite rbh-find
+
+Each rbh-fsevents lustre test claims an MDT of the test filesystem: run
+the suites of that component one at a time, and give the parallel one at
+most one process per MDT, so that the tests do not queue on each other's
+MDTs:
+
+.. code:: bash
+
+    meson test -C builddir --suite rbh-fsevents-parallel --num-processes <nb_mdts>
+    meson test -C builddir --suite rbh-fsevents-serial
+
+The lustre tests of the different components are not isolated from each
+other: the tests of the other components create entries on the filesystem,
+whose records land on the MDT claimed by an rbh-fsevents test, which
+counts the changelog records it reads. The `test_stats` tests of the
+different components also read and rotate the same journal tag. Running
+every test of the repository in a single invocation may thus make some of
+them fail; run the test suites of the different components separately.
+
 Documentation
 =============
 

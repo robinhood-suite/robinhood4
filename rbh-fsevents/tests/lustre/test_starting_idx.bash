@@ -173,6 +173,8 @@ declare -a tests=(test_save_idx test_save_idx_with_error
 LUSTRE_DIR=/mnt/lustre/
 cd "$LUSTRE_DIR"
 
+acquire_all_mdts
+
 LUSTRE_MDT=lustre-MDT0000
 userid="$(start_changelogs "$LUSTRE_MDT")"
 
