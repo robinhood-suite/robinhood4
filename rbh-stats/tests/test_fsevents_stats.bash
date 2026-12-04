@@ -124,7 +124,7 @@ test_command_line()
     rbh_fsevents --config $conf src:lustre:$LUSTRE_MDT rbh:$db:$testdb > /dev/null
     set -e
     rbh_fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb > /dev/null
-    rbh_fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-estale-logs > /dev/null
+    rbh_fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-missing-logs > /dev/null
     rbh_fsevents src:lustre:$LUSTRE_MDT - > tmp
     cat tmp | rbh_fsevents --enrich rbh:lustre:$LUSTRE_DIR - - > tmp
     cat tmp | rbh_fsevents - rbh:$db:$testdb > /dev/null
@@ -134,7 +134,7 @@ test_command_line()
         # Two of the commands above are not here because their output was a file
         # and not the database, so there is no stats associated
         difflines "rbh-fsevents - rbh:$db:$testdb" \
-                  "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-estale-logs" \
+                  "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-missing-logs" \
                   "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb" \
                   "rbh-fsevents --config $conf src:lustre:$LUSTRE_MDT rbh:$db:$testdb" \
                   "rbh-fsevents src:lustre:$LUSTRE_MDT rbh:$db:$testdb"
@@ -386,7 +386,7 @@ test_order()
         src:lustre:$LUSTRE_MDT rbh:$db:$testdb > /dev/null
     rbh_fsevents --enrich rbh:lustre:$LUSTRE_DIR \
         src:lustre:$LUSTRE_MDT rbh:$db:$testdb \
-        -b 400 -d blob --no-estale-logs > /dev/null
+        -b 400 -d blob --no-missing-logs > /dev/null
 
     local output="$(rbh_stats rbh:$db:$testdb $order -n $count | grep "Command" |
                     cut -d':' -f2- | sed 's/^[ \t]*//' |
@@ -394,14 +394,14 @@ test_order()
 
     if [ "$order" != "--first" ]; then
         echo "$output" |
-            difflines "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-estale-logs" \
+            difflines "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-missing-logs" \
                       "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb" \
                       "rbh-fsevents src:lustre:$LUSTRE_MDT rbh:$db:$testdb"
     else
         echo "$output" |
             difflines "rbh-fsevents src:lustre:$LUSTRE_MDT rbh:$db:$testdb" \
                       "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb" \
-                      "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-estale-logs"
+                      "rbh-fsevents --enrich rbh:lustre:$LUSTRE_DIR src:lustre:$LUSTRE_MDT rbh:$db:$testdb -b 400 -d blob --no-missing-logs"
     fi
 }
 

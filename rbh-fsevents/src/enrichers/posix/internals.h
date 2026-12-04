@@ -101,7 +101,7 @@ struct enricher {
     char *symlink;
 
     bool skip_error;
-    bool estale_logs;
+    bool missing_logs;
     struct posix_enricher *extension_enrichers;
     size_t n_extensions;
 
@@ -126,7 +126,7 @@ int posix_enrich(struct enricher *enricher,
 struct rbh_iterator *
 posix_iter_enrich(struct enrich_iter_builder *builder,
                   struct rbh_iterator *fsevents, bool skip_error,
-                  bool estale_logs);
+                  bool missing_logs);
 
 void
 posix_enricher_iter_destroy(void *iterator);

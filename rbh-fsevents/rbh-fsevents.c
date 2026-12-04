@@ -85,8 +85,9 @@ usage(void)
         "    -i, --index NUMBER\n"
         "                    the changelog index to start reading from instead of\n"
         "                    the one stored in the database\n"
-        "    -l, --no-estale-logs\n"
-        "                    do not print any logs on ESTALE errors, quietly skip/quit instead\n"
+        "    -l, --no-missing-logs\n"
+        "                    do not print any logs for missing entries (ESTALE/ENOENT),\n"
+        "                    quietly skip/quit instead\n"
         "    --stats-file FILE\n"
         "                    redirect command stats printing to given FILE.\n"
         "                    Is only used if '--stats' is specified.\n"
@@ -388,7 +389,7 @@ static _Atomic _Bool should_stop;
 static _Atomic uint64_t failed_batch = UINT64_MAX;
 static bool done_producing = false;
 static bool skip_error = true;
-static bool estale_logs = true;
+static bool missing_logs = true;
 
 struct rbh_node_iterator {
     uint64_t batch_id;
@@ -728,7 +729,7 @@ producer_thread(struct rbh_mut_iterator *deduplicator,
                 sub_batch->fsevents = build_enrich_iter(builder,
                                                         sub_batch->fsevents,
                                                         skip_error,
-                                                        estale_logs);
+                                                        missing_logs);
             else if (!allow_partials)
                 sub_batch->fsevents = iter_no_partial(sub_batch->fsevents);
 
@@ -894,7 +895,7 @@ main(int argc, char *argv[])
             .val = 'i',
         },
         {
-            .name = "no-estale-logs",
+            .name = "no-missing-logs",
             .val = 'l',
         },
         {
@@ -1008,7 +1009,7 @@ main(int argc, char *argv[])
 
             break;
         case 'l':
-            estale_logs = false;
+            missing_logs = false;
             break;
         case 'L':
             if (strcmp(optarg, "syslog") == 0) {

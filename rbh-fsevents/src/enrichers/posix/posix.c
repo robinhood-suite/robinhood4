@@ -29,6 +29,8 @@
 #include "enricher.h"
 #include "internals.h"
 
+#define MIN(X, Y) (((X) < (Y)) ? (X) : (Y))
+
 enum statx_field {
     SF_UNKNOWN,
     SF_TYPE,
@@ -660,6 +662,64 @@ enrich(struct enricher *enricher, const struct rbh_fsevent *original)
 }
 
 
+/* Size of the longest possible ID, ie one built from a file handle (cf.
+ * rbh_id_from_file_handle()).
+ */
+#define MAX_ID_SIZE (MAX_HANDLE_SZ + sizeof(short) + sizeof(int))
+
+/* Size of the hexadecimal representation of the longest possible ID, plus
+ * its terminating null byte.
+ */
+#define ID_HEX_SIZE (2 * MAX_ID_SIZE + 1)
+
+/* Convert an fsentry's ID to its hexadecimal representation, written in
+ * "buffer", to identify an entry in the logs: an fsevent's name is only
+ * meaningful for link events, whereas its ID is always set.
+ *
+ * Truncate IDs longer than the longest possible one, to not write past
+ * "buffer".
+ */
+static void
+id2hex(const struct rbh_id *id, char buffer[ID_HEX_SIZE])
+{
+    static const char HEXADECIMAL[] = "0123456789abcdef";
+    size_t size = MIN(id->size, MAX_ID_SIZE);
+
+    for (size_t i = 0; i < size; i++) {
+        unsigned char byte = id->data[i];
+
+        buffer[2 * i] = HEXADECIMAL[byte >> 4];
+        buffer[2 * i + 1] = HEXADECIMAL[byte & 0xf];
+    }
+
+    buffer[2 * size] = '\0';
+}
+
+/* Check whether the parent of a link event is really gone, by opening it
+ * by its file handle: llapi_fid2path() failing with ENOENT on the parent
+ * only means the record was not found, not that it was deleted.
+ */
+static bool
+link_parent_is_gone(const struct enricher *enricher,
+                    const struct rbh_fsevent *fsevent)
+{
+    struct rbh_enrich_context ctx = {0};
+    int fd = 0;
+    bool gone;
+    int rc;
+
+    ctx.einfo.fd = &fd;
+
+    rc = rbh_posix_enrich_open_by_id(&ctx, enricher->mount_fd,
+                                     fsevent->link.parent_id);
+    gone = rc == -1 && (errno == ESTALE || errno == ENOENT);
+
+    if (fd > 0)
+        close(fd);
+
+    return gone;
+}
+
 static __thread struct rbh_id *last_id = NULL;
 
 static const void *
@@ -696,22 +756,39 @@ skip:
 
     rc = enrich(enricher, fsevent);
     if (rc) {
+        char id_buffer[ID_HEX_SIZE];
+        int error = errno;
+
         if (!enricher->skip_error)
             return NULL;
 
-        if (errno == ESTALE) {
-            if (enricher->estale_logs)
+        /* ESTALE, like ENOENT, means the entry is gone and there is nothing
+         * left to enrich: open_by_handle_at() returns it for an unlinked
+         * directory whose parent cannot be resolved anymore.  For link
+         * events, the error may instead come from llapi_fid2path()
+         * resolving the parent of the new name, whose ENOENT only means
+         * the record was not found, not that the entry was deleted: skip a
+         * link event only if its parent is really gone, not to drop live
+         * links.
+         */
+        if ((error == ESTALE || error == ENOENT) &&
+            (fsevent->type != RBH_FET_LINK ||
+             link_parent_is_gone(enricher, fsevent))) {
+            if (enricher->missing_logs) {
+                id2hex(&fsevent->id, id_buffer);
                 fprintf(stderr,
-                        "Detected stale entry '%s', skipping it: %s (%d)\n",
-                        fsevent->link.name, strerror(errno), errno);
+                        "Detected stale or deleted entry '%s', skipping it: %s (%d)\n",
+                        id_buffer, strerror(error), error);
+            }
 
             enricher->fsevents_md->enrich_skip_count++;
             goto skip;
         }
 
+        id2hex(&fsevent->id, id_buffer);
         fprintf(stderr,
                 "Failed to enrich part of entry '%s', may be incomplete in destination: %s (%d)\n",
-                fsevent->link.name, strerror(errno), errno);
+                id_buffer, strerror(error), error);
     }
 
     return &enricher->fsevent;
@@ -833,7 +910,7 @@ setup_fsevent_enrichers(struct enricher *enricher, const char *type)
 struct rbh_iterator *
 posix_iter_enrich(struct enrich_iter_builder *builder,
                   struct rbh_iterator *fsevents, bool skip_error,
-                  bool estale_logs)
+                  bool missing_logs)
 {
     struct rbh_value_pair *pairs;
     struct enricher *enricher;
@@ -855,7 +932,7 @@ posix_iter_enrich(struct enrich_iter_builder *builder,
     enricher->pair_count = INITIAL_PAIR_COUNT;
     enricher->symlink = symlink;
     enricher->skip_error = skip_error;
-    enricher->estale_logs = estale_logs;
+    enricher->missing_logs = missing_logs;
     enricher->fsevents_md = builder->fsevents_md;
     setup_fsevent_enrichers(enricher, builder->type);
 
@@ -933,11 +1010,11 @@ static struct rbh_iterator *
 posix_enrich_iter_builder_build_iter(void *_builder,
                                      struct rbh_iterator *fsevents,
                                      bool skip_error,
-                                     bool estale_logs)
+                                     bool missing_logs)
 {
     struct enrich_iter_builder *builder = _builder;
 
-    return posix_iter_enrich(builder, fsevents, skip_error, estale_logs);
+    return posix_iter_enrich(builder, fsevents, skip_error, missing_logs);
 }
 
 #define MIN_VALUES_SSTACK_ALLOC (1 << 6)
