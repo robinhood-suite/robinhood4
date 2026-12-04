@@ -85,6 +85,72 @@ Mandatory arguments to long options are mandatory for short options too.
     Specifies the number of worker threads to use during event processing and
     update. Default is 1.
 
+RECORDED STATISTICS
+-------------------
+
+Every run of rbh-fsevents records statistics about itself in DESTINATION that
+is able to hold such information when it finishes, provided DESTINATION is a
+backend; file and standard stream destinations record nothing. Recording
+happens on every run, whether or not `--stats` was given (that option only
+controls printing the statistics while rbh-fsevents runs). The statistics can
+be read back, counted or deleted with rbh-stats(1); the fields marked 'oneline'
+below are the ones rbh-stats keeps in its `--oneline` output, under the
+shortened name given between parentheses.
+
+Every record carries the following common fields about the run itself:
+
+**Start of the command** (oneline: "Start")
+    The date and time at which rbh-fsevents started running, as given by
+    ctime(3), e.g. 'Mon Nov 23 09:00:00 2026'.
+
+**Duration of the command** (oneline: "Duration")
+    How long the run lasted, in a compact form, e.g. '1d2h3m4s', '42s'.
+
+**End of the command**
+    The date and time at which rbh-fsevents finished running.
+
+**Command used**
+    The full command line of the run.
+
+rbh-fsevents also records the following fields of its own:
+
+**Source of the events**
+    The source the events were read from, e.g. a Lustre MDT.
+
+**Enrichment mountpoint**
+    The mountpoint used to enrich the events. Only recorded when `--enrich`
+    is given.
+
+**Number of parallel workers used**
+    The number of workers enriching events and updating the backend in
+    parallel.
+
+**Amount of changelog read** (oneline: "Changelog read")
+    The number of changelog records read.
+
+**Starting index for reading changelogs**
+    The changelog index the run started reading from.
+
+**Ratio of events deduplicated**
+    The percentage of events that were deduplicated while reading.
+
+**Number of skipped entries in enrichment**
+    The number of events skipped during enrichment. Only recorded when
+    `--enrich` is given.
+
+**Time spent reading/deduplicating events** (oneline: "Read/dedup time")
+    The time spent reading and deduplicating events, in
+    'seconds.nanoseconds' form.
+
+**Time spent enriching/updating mirror**
+    (oneline: "Enrich/update time") The total time spent enriching events
+    and updating the backend, summed over all workers, in
+    'seconds.nanoseconds' form.
+
+**Source-specific statistics**
+    Additional fields, depending on the source of the events. Only recorded
+    when the source provides its own statistics.
+
 EXAMPLES
 --------
 
@@ -133,7 +199,7 @@ NOTES
 SEE ALSO
 --------
 
-robinhood4(5), robinhood4(7)
+rbh-stats(1), robinhood4(5), robinhood4(7)
 
 CREDITS
 -------

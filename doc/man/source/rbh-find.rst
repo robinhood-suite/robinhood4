@@ -202,6 +202,41 @@ actions and exclude them from the next queries. But remembering those entries
 could prove prohibitively expensive in terms of memory consumption. Moreover the
 time to build the queries would increase as we exclude more and more entries.
 
+RECORDED STATISTICS
+-------------------
+
+Every run of rbh-find records statistics about itself in every backend it
+queries that is able to hold such information when it finishes. Recording
+happens on every run, whether or not `--stats` was given (that option only
+controls printing the statistics while rbh-find runs). The statistics can be
+read back, counted or deleted with rbh-stats(1); the fields marked 'oneline'
+below are the ones rbh-stats keeps in its `--oneline` output, under the
+shortened name given between parentheses.
+
+Every record carries the following common fields about the run itself:
+
+**Start of the command** (oneline: "Start")
+    The date and time at which rbh-find started running, as given by
+    ctime(3), e.g. 'Mon Nov 23 09:00:00 2026'.
+
+**Duration of the command** (oneline: "Duration")
+    How long the run lasted, in a compact form, e.g. '1d2h3m4s', '42s'.
+
+**End of the command**
+    The date and time at which rbh-find finished running.
+
+**Command used**
+    The full command line of the run.
+
+rbh-find also records the following fields of its own:
+
+**Number of entries post-filtering** (oneline: "Entries post-filtering")
+    The number of entries that matched the predicates.
+
+**Number of entries which succeeded the exec command**
+    The number of entries for which the exec command returned success.
+    Only recorded when the run used an exec action.
+
 EXAMPLES
 --------
 
@@ -217,7 +252,7 @@ Find all entries in a Mongo database belonging to uid 3000 and delete them
 SEE ALSO
 --------
 
-find(1), rbh-info(1), robinhood4(5), robinhood4(7)
+find(1), rbh-info(1), rbh-stats(1), robinhood4(5), robinhood4(7)
 
 CREDITS
 -------

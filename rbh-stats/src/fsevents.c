@@ -105,7 +105,7 @@ static const struct formatted_stats_value fsevents_stats_value[] = {
                               .oneline_header = "Read/dedup time",
                               .print_stats_value = print_timespec,
                               .oneline = true },
-    [TIME_ENRICH_UPDATE] =  { .header = "Time spent enriching/updating mirror (on average between all workers)",
+    [TIME_ENRICH_UPDATE] =  { .header = "Time spent enriching/updating mirror",
                               .oneline_header = "Enrich/update time",
                               .print_stats_value = print_timespec,
                               .oneline = true },

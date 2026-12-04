@@ -64,6 +64,34 @@ Mandatory arguments to long options are mandatory for short options too.
 **-v, --verbose**
     Display the request sent by the backend to the underlying storage system.
 
+RECORDED STATISTICS
+-------------------
+
+Every run of rbh-report records statistics about itself in SOURCE if it is able
+to hold such information when it finishes. Recording happens on every run,
+whether or not `--stats` was given (that option only controls printing the
+statistics while rbh-report runs). The statistics can be read back, counted or
+deleted with rbh-stats(1); the fields marked 'oneline' below are the ones
+rbh-stats keeps in its `--oneline` output, under the shortened name given
+between parentheses.
+
+Every record carries the following common fields about the run itself:
+
+**Start of the command** (oneline: "Start")
+    The date and time at which rbh-report started running, as given by
+    ctime(3), e.g. 'Mon Nov 23 09:00:00 2026'.
+
+**Duration of the command** (oneline: "Duration")
+    How long the run lasted, in a compact form, e.g. '1d2h3m4s', '42s'.
+
+**End of the command**
+    The date and time at which rbh-report finished running.
+
+**Command used**
+    The full command line of the run.
+
+rbh-report records no fields of its own, only the common ones.
+
 EXAMPLES
 --------
 
@@ -82,7 +110,7 @@ CSV Format Output
 SEE ALSO
 --------
 
-rbh-find(1), robinhood4(5), robinhood4(7)
+rbh-find(1), rbh-stats(1), robinhood4(5), robinhood4(7)
 
 CREDITS
 -------

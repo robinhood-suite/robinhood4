@@ -54,6 +54,50 @@ Mandatory arguments to long options are mandatory for short options too.
 **-v, --verbose**
     Display the request sent by the backend to the underlying storage system.
 
+RECORDED STATISTICS
+-------------------
+
+Every run of rbh-gc records statistics about itself in BACKEND if is able to
+hold such information when it finishes. Recording happens on every run, whether
+or not `--stats` was given (that option only controls printing the statistics
+while rbh-gc runs). The statistics can be read back, counted or deleted with
+rbh-stats(1); the fields marked 'oneline' below are the ones rbh-stats keeps in
+its `--oneline` output, under the shortened name given between parentheses.
+
+Every record carries the following common fields about the run itself:
+
+**Start of the command** (oneline: "Start")
+    The date and time at which rbh-gc started running, as given by
+    ctime(3), e.g. 'Mon Nov 23 09:00:00 2026'.
+
+**Duration of the command** (oneline: "Duration")
+    How long the run lasted, in a compact form, e.g. '1d2h3m4s', '42s'.
+
+**End of the command**
+    The date and time at which rbh-gc finished running.
+
+**Command used**
+    The full command line of the run.
+
+rbh-gc also records the following fields of its own:
+
+**Amount of deleted entries** (oneline: "Entries deleted")
+    The number of entries removed from BACKEND.
+
+**Amount of non-deleted entries**
+    The number of considered entries that were kept.
+
+**Amount of entries seen** (oneline: "Entries seen")
+    The total number of entries considered: deleted plus kept.
+
+**Sync-time used**
+    The `--sync-time` value the run was given. Only recorded when
+    `--sync-time` was used.
+
+**Check command used**
+    The `--check` command the run was given. Only recorded when `--check`
+    was used.
+
 EXAMPLES
 --------
 
@@ -71,7 +115,7 @@ GC all entries with a sync time older than the current date - 10 seconds
 SEE ALSO
 --------
 
-robinhood4(5), robinhood4(7)
+rbh-stats(1), robinhood4(5), robinhood4(7)
 
 CREDITS
 -------
