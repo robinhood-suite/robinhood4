@@ -23,7 +23,7 @@ foreach t: ['check_backend', 'check_filter', 'check_fsentry',
                     include_directories: rbh_include,
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
 endforeach
 
 foreach t: ['check_posix']
@@ -34,7 +34,7 @@ foreach t: ['check_posix']
                     include_directories: rbh_include,
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
 endforeach
 
 foreach t: ['check_timeout']
@@ -46,7 +46,7 @@ foreach t: ['check_timeout']
                         include_directories('../../src/plugins/mongo')],
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
 endforeach
 
 foreach t: ['check_retention']
@@ -61,7 +61,7 @@ foreach t: ['check_retention']
                     include_directories: rbh_include,
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
 endforeach
 
 foreach t: ['check_sparse']
@@ -76,7 +76,7 @@ foreach t: ['check_sparse']
                     include_directories: rbh_include,
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
 endforeach
 
 if test_selinux
@@ -92,7 +92,7 @@ if test_selinux
                         include_directories: rbh_include,
                         c_args: '-DHAVE_CONFIG_H'),
              env: backend_path_env,
-             suite: 'librobinhood')
+             suite: ['librobinhood', 'unit'])
     endforeach
 endif
 
@@ -109,7 +109,7 @@ if test_acl
                         include_directories: rbh_include,
                         c_args: '-DHAVE_CONFIG_H'),
              env: backend_path_env,
-             suite: 'librobinhood')
+             suite: ['librobinhood', 'unit'])
     endforeach
 endif
 
@@ -122,7 +122,7 @@ if test_lustre
                         include_directories: rbh_include,
                         c_args: '-DHAVE_CONFIG_H'),
             env: backend_path_env,
-            suite: 'librobinhood')
+            suite: ['librobinhood', 'unit'])
     endforeach
 endif
 
@@ -145,7 +145,7 @@ if test_mfu
                     include_directories: rbh_include,
                     c_args: '-DHAVE_CONFIG_H'),
          env: backend_path_env,
-         suite: 'librobinhood')
+         suite: ['librobinhood', 'unit'])
     endforeach
 
     foreach t: ['check_posix_mpi']
@@ -158,7 +158,7 @@ if test_mfu
              args: [files(t + '.sh'), builddir],
              depends: [librbh_posix],
              env: backend_path_env,
-             suite: 'librobinhood')
+             suite: ['librobinhood', 'unit'])
     endforeach
 
     if test_lustre
@@ -172,7 +172,7 @@ if test_mfu
                  args: [files(t + '.sh'), builddir],
                  depends: [librbh_posix],
                  env: backend_path_env,
-                 suite: 'librobinhood')
+                 suite: ['librobinhood', 'unit'])
         endforeach
     endif
 endif
