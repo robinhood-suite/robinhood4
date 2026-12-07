@@ -34,19 +34,15 @@ library_dirs = [
     'sqlite/modules',
 ]
 foreach backend: library_dirs
-    # FIXME env.prepend only work with meson > 0.58.0
-    # meson gives this warning otherwise:
-    # Overriding previous value of environment variable 'LD_LIBRARY_PATH' with a
-    # new one
     # XXX meson provides no way of retrieving an environment variable, so we
     # can't get the librobinhood library (which is located into
     # librobinhood/src) into the LD_LIBRARY_PATH except by adding .. here
     ld_library_path += ':' + meson.current_build_dir() + '/' + backend
 endforeach
 
-backend_path_env.set('LD_LIBRARY_PATH', ld_library_path)
+backend_path_env.prepend('LD_LIBRARY_PATH', ld_library_path)
 backend_path_env.set('WITH_MPI', 'false')
-backend_path_env_for_mpi_tests.set('LD_LIBRARY_PATH', ld_library_path)
+backend_path_env_for_mpi_tests.prepend('LD_LIBRARY_PATH', ld_library_path)
 backend_path_env_for_mpi_tests.set('WITH_MPI', 'true')
 
 subdir('mongo')
