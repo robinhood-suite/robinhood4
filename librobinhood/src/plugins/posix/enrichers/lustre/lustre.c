@@ -41,21 +41,18 @@ struct lustre_file_handle {
 };
 #endif
 
-struct iterator_data {
-    struct rbh_value *stripe_count;
-    struct rbh_value *stripe_size;
-    struct rbh_value *extension_size;
-    struct rbh_value *mirror_id;
-    struct rbh_value *pattern;
-    struct rbh_value *begin;
-    struct rbh_value *flags;
-    struct rbh_value *pool;
-    struct rbh_value *end;
-    struct rbh_value *ost;
-    int comp_index;
-    int ost_size;
-    int ost_idx;
-    bool has_extension;
+/**
+ * The values collected so far for one attribute
+ *
+ * The values array is sized to hold one value per component; an attribute
+ * whose components provide a variable number of values (the OST indexes)
+ * grows it as needed.
+ */
+struct comp_attr_state {
+    struct rbh_value *values;
+    size_t length;
+    size_t capacity;
+    bool present;
 };
 
 static __thread struct rbh_value_pair *_inode_xattrs;
@@ -235,221 +232,262 @@ create_string_value(char *str, size_t len)
 }
 
 /**
- * Resize the OST array in \p data if the list of the current component's OSTs
- * cannot fit
+ * Make room for \p additional more values in \p state, growing its values
+ * array if needed
  *
- * @param data      iterator_data structure with OST array to resize
- * @param index     index corresponding to the position to fill in the \p data
- *                  arrays
- *
- * @return          -1 if an error occured (and errno is set), 0 otherwise
+ * The capacity is at least doubled on growth: the values of each
+ * component are appended to the ones of the components before it, so
+ * growing the array by just enough room for one component would
+ * reallocate it, and copy every value collected so far, once per
+ * component.
  */
 static void
-iter_data_ost_try_resize(struct iterator_data *data, int ost_len)
+comp_attr_state_grow(struct comp_attr_state *state, size_t additional)
 {
-    void *tmp;
+    size_t capacity = state->length + additional;
 
-    if (data->ost_idx + ost_len <= data->ost_size)
+    if (capacity <= state->capacity)
         return;
 
-    tmp = xrealloc(data->ost, (data->ost_size + ost_len) * sizeof(*data->ost));
+    if (capacity < state->capacity * 2)
+        capacity = state->capacity * 2;
 
-    data->ost = tmp;
-    data->ost_size += ost_len;
+    state->capacity = capacity;
+    state->values = xreallocarray(state->values, state->capacity,
+                                  sizeof(*state->values));
 }
 
 /**
- * Fill \p data using \p layout attributes
+ * Flags telling for which layouts a component attribute is collected
+ */
+enum comp_attr_flags {
+    CAF_NONE = 0,
+    /* composite layouts only */
+    CAF_COMPOSITE_ONLY = 1 << 0,
+    /* not for directories, whose OST indexes are not fetched */
+    CAF_REGULAR_ONLY = 1 << 1,
+    /* reported only if at least one component provided it */
+    CAF_OPTIONAL = 1 << 2,
+    /* the getter collects a variable number of values per component and
+     * allocates its values itself */
+    CAF_VARIABLE = 1 << 3,
+};
+
+/**
+ * A layout component attribute: its key in the lustre xattrs, how to collect
+ * the value(s) of the current component, and the layouts it applies to
  *
- * @param layout    layout to retrieve the attributes from
- * @param data      iterator_data structure to fill
- * @param index     index corresponding to the position to fill in the \p data
- *                  arrays
+ * A getter can collect the values of several consecutive attributes with
+ * a single call to the llapi, when it returns their information all at
+ * once: it then fills the state of each of them, starting with its own,
+ * and the rows of the other attributes have no getter.
+ */
+struct comp_attr {
+    const char *key;
+    int (*get)(struct llapi_layout *layout, struct comp_attr_state *states);
+    enum comp_attr_flags flags;
+};
+
+static int
+comp_attr_stripe_count_get(struct llapi_layout *layout,
+                           struct comp_attr_state *state)
+{
+    uint64_t stripe_count;
+
+    if (llapi_layout_stripe_count_get(layout, &stripe_count))
+        return -1;
+
+    state->values[state->length++] = create_uint64_value(stripe_count);
+    return 0;
+}
+
+static int
+comp_attr_stripe_size_get(struct llapi_layout *layout,
+                          struct comp_attr_state *state)
+{
+    uint64_t stripe_size = 0;
+    uint32_t flags;
+
+    if (llapi_layout_comp_flags_get(layout, &flags))
+        return -1;
+
+    /* extension components have no stripe size of their own */
+    if (!(flags & LCME_FL_EXTENSION)) {
+        if (llapi_layout_stripe_size_get(layout, &stripe_size))
+            return -1;
+    }
+
+    state->values[state->length++] = create_uint64_value(stripe_size);
+    return 0;
+}
+
+static int
+comp_attr_pattern_get(struct llapi_layout *layout,
+                      struct comp_attr_state *state)
+{
+    uint64_t pattern;
+
+    if (llapi_layout_pattern_get(layout, &pattern))
+        return -1;
+
+    state->values[state->length++] = create_uint64_value(pattern);
+    return 0;
+}
+
+static int
+comp_attr_flags_get(struct llapi_layout *layout, struct comp_attr_state *state)
+{
+    uint32_t flags;
+
+    if (llapi_layout_comp_flags_get(layout, &flags))
+        return -1;
+
+    state->values[state->length++] = create_uint32_value(flags);
+    return 0;
+}
+
+static int
+comp_attr_pool_get(struct llapi_layout *layout, struct comp_attr_state *state)
+{
+    char pool[LOV_MAXPOOLNAME + 1];
+
+    if (llapi_layout_pool_name_get(layout, pool, sizeof(pool)))
+        return -1;
+
+    state->values[state->length++] =
+        create_string_value(pool, strlen(pool) + 1);
+    return 0;
+}
+
+static int
+comp_attr_mirror_id_get(struct llapi_layout *layout,
+                        struct comp_attr_state *state)
+{
+    uint32_t mirror_id;
+
+    if (llapi_layout_mirror_id_get(layout, &mirror_id))
+        return -1;
+
+    state->values[state->length++] = create_uint32_value(mirror_id);
+    return 0;
+}
+
+/**
+ * Collect the extent of the current component
  *
- * @return          -1 if an error occured (and errno is set), 0 otherwise
+ * The beginning and the end of an extent are returned by a single call to
+ * the llapi: the states of the "begin" and "end" attributes, whose rows
+ * are consecutive in the table, are both filled here, and the "end"
+ * attribute has no getter of its own.
  */
 static int
-fill_iterator_data(struct llapi_layout *layout,
-                   struct iterator_data *data, const int index)
+comp_attr_extent_get(struct llapi_layout *layout,
+                     struct comp_attr_state *states)
 {
-    char pool_tmp[LOV_MAXPOOLNAME + 1];
+    uint64_t begin;
+    uint64_t end;
+
+    if (llapi_layout_comp_extent_get(layout, &begin, &end))
+        return -1;
+
+    states[0].values[states[0].length++] = create_uint64_value(begin);
+    states[1].values[states[1].length++] = create_uint64_value(end);
+    return 0;
+}
+
+/**
+ * Collect the OST indexes of the current component
+ *
+ * Components that are not instantiated have no OST indexes of their own, a
+ * placeholder value is reported for them instead.
+ */
+static int
+comp_attr_osts_get(struct llapi_layout *layout, struct comp_attr_state *state)
+{
     uint64_t stripe_count = 0;
     bool get_ost_index;
     uint32_t flags = 0;
-    uint64_t tmp = 0;
-    int ost_len;
+    uint64_t i;
     int rc;
 
-    rc = llapi_layout_comp_flags_get(layout, &flags);
-    if (rc)
+    if (llapi_layout_comp_flags_get(layout, &flags))
         return -1;
 
-    data->flags[index] = create_uint32_value(flags);
-
-    rc = llapi_layout_stripe_count_get(layout, &stripe_count);
-    if (rc)
+    if (llapi_layout_stripe_count_get(layout, &stripe_count))
         return -1;
-
-    data->stripe_count[index] = create_uint64_value(stripe_count);
-
-    if (!(flags & LCME_FL_EXTENSION)) {
-        rc = llapi_layout_stripe_size_get(layout, &tmp);
-        if (rc)
-            return -1;
-
-        data->stripe_size[index] = create_uint64_value(tmp);
-        if (data->extension_size)
-            data->extension_size[index] = create_uint64_value(0);
-    } else {
-        data->stripe_size[index] = create_uint64_value(0);
-        data->has_extension = true;
-        if (!data->extension_size) {
-            data->extension_size = xmalloc(data->ost_size *
-                                           sizeof(*data->extension_size));
-
-            for (int i = 0; i < index; ++i)
-                data->extension_size[i] = create_uint64_value(0);
-        }
-
-        rc = llapi_layout_extension_size_get(layout, &tmp);
-        if (rc)
-            return -1;
-
-        data->extension_size[index] = create_uint64_value(tmp);
-    }
-
-    rc = llapi_layout_pattern_get(layout, &tmp);
-    if (rc)
-        return -1;
-
-    data->pattern[index] = create_uint64_value(tmp);
-
-    rc = llapi_layout_pool_name_get(layout, pool_tmp, sizeof(pool_tmp));
-    if (rc)
-        return -1;
-
-    data->pool[index] = create_string_value(pool_tmp, strlen(pool_tmp) + 1);
-
-    if (S_ISDIR(mode))
-        /* XXX we do not yet fetch the OST indexes of directories */
-        return 0;
 
     get_ost_index = (flags == LCME_FL_INIT ||
                      flags == LCME_FL_EXTENSION ||
                      !llapi_layout_is_composite(layout));
-    ost_len = (get_ost_index ? stripe_count : 1);
 
-    iter_data_ost_try_resize(data, ost_len);
-    if (get_ost_index) {
-        uint64_t i;
-
-        for (i = 0; i < stripe_count; ++i) {
-            rc = llapi_layout_ost_index_get(layout, i, &tmp);
-            if (rc == -1 && errno == EINVAL)
-                break;
-            else if (rc)
-                return rc;
-
-            data->ost[data->ost_idx++] = create_int64_value(tmp);
-        }
-    } else {
-        data->ost[data->ost_idx++] = create_int64_value(-1);
+    if (!get_ost_index) {
+        comp_attr_state_grow(state, 1);
+        state->values[state->length++] = create_int64_value(-1);
+        return 0;
     }
 
+    /* The stripe count of a component is only a usable upper bound on its
+     * number of OST indexes when it is an actual count: a component can
+     * also be requested with a stripe count of "all the OSTs", which is
+     * not. In that case the loop grows the values array along the way. */
+    if (stripe_count <= LOV_MAX_STRIPE_COUNT)
+        comp_attr_state_grow(state, stripe_count);
+
+    for (i = 0; i < stripe_count; ++i) {
+        uint64_t ost_index;
+
+        rc = llapi_layout_ost_index_get(layout, i, &ost_index);
+        if (rc == -1 && errno == EINVAL)
+            break;
+        else if (rc)
+            return -1;
+
+        comp_attr_state_grow(state, 1);
+        state->values[state->length++] = create_int64_value(ost_index);
+    }
+
+    return 0;
+}
+
+static int
+comp_attr_extension_size_get(struct llapi_layout *layout,
+                             struct comp_attr_state *state)
+{
+    uint64_t extension_size = 0;
+    uint32_t flags;
+
+    if (llapi_layout_comp_flags_get(layout, &flags))
+        return -1;
+
+    if (flags & LCME_FL_EXTENSION) {
+        if (llapi_layout_extension_size_get(layout, &extension_size))
+            return -1;
+
+        state->present = true;
+    }
+
+    state->values[state->length++] = create_uint64_value(extension_size);
     return 0;
 }
 
 /**
- * Callback function called by Lustre when iterating over a layout's components
- *
- * @param layout    layout of the file, with the current component set by Lustre
- * @param cbdata    void pointer pointing to callback parameters
- *
- * @return          -1 on error, 0 otherwise
+ * The layout component attributes, in the order they are reported
  */
-static int
-xattrs_layout_iterator(struct llapi_layout *layout, void *cbdata)
-{
-    struct iterator_data *data = (struct iterator_data*) cbdata;
-    uint32_t mirror_id;
-    uint64_t begin;
-    uint64_t end;
-    int rc;
-
-    rc = fill_iterator_data(layout, data, data->comp_index);
-    if (rc)
-        return -1;
-
-    rc = llapi_layout_comp_extent_get(layout, &begin, &end);
-    if (rc)
-        return -1;
-
-    data->begin[data->comp_index] = create_uint64_value(begin);
-    data->end[data->comp_index] = create_uint64_value(end);
-
-    rc = llapi_layout_mirror_id_get(layout, &mirror_id);
-    if (rc)
-        return -1;
-
-    data->mirror_id[data->comp_index] = create_uint32_value(mirror_id);
-
-    data->comp_index += 1;
-
-    return 0;
-}
-
-static int
-layout_get_nb_comp(struct llapi_layout *layout, void *cbdata)
-{
-    uint32_t *nb_comp = (uint32_t *) cbdata;
-
-    (*nb_comp)++;
-
-    return 0;
-}
-
-static void
-init_iterator_data(struct iterator_data *data, const uint32_t length,
-                   const int nb_xattrs)
-{
-    /**
-     * We want to fetch 8 attributes: mirror_id, stripe_count, stripe_size,
-     * pattern, begin, end, flags, pool.
-     *
-     * Additionnaly:
-     *  - we will keep the OSTs of each component in a separate list because its
-     *  length isn't fixed.
-     *  - we similarly keep the extension size of each component in a separate
-     *  list as it is only necessary for extension components, which are not the
-     *  default state (i.e. the user has to request it). Therefore, we can't
-     *  know in advance if a component is an extension, so don't bother
-     *  initializing it here, only when necessary.
-     */
-    struct rbh_value *arr = xcalloc(nb_xattrs * length, sizeof(*arr));
-
-    data->stripe_count = arr;
-    data->stripe_size = &arr[1 * length];
-    data->pattern = &arr[2 * length];
-    data->flags = &arr[3 * length];
-    data->pool = &arr[4 * length];
-
-    if (nb_xattrs >= 6) {
-        data->mirror_id = &arr[5 * length];
-        data->begin = &arr[6 * length];
-        data->end = &arr[7 * length];
-    }
-
-    if (S_ISDIR(mode))
-        /* XXX we do not yet fetch the OST indexes of directories */
-        data->ost = NULL;
-    else
-        data->ost = xmalloc(length * sizeof(*data->ost));
-
-    data->ost_size = length;
-    data->ost_idx = 0;
-    data->comp_index = 0;
-    data->has_extension = false;
-}
+static const struct comp_attr COMPONENT_ATTRS[] = {
+    {"stripe_count",   comp_attr_stripe_count_get,   CAF_NONE},
+    {"stripe_size",    comp_attr_stripe_size_get,    CAF_NONE},
+    {"pattern",        comp_attr_pattern_get,        CAF_NONE},
+    {"comp_flags",     comp_attr_flags_get,          CAF_NONE},
+    {"pool",           comp_attr_pool_get,           CAF_NONE},
+    {"mirror_id",      comp_attr_mirror_id_get,      CAF_COMPOSITE_ONLY},
+    {"begin",          comp_attr_extent_get,         CAF_COMPOSITE_ONLY},
+    /* the values of "end" are collected by the getter of "begin"; the row
+     * stays, as it is what reserves room for them and reports them */
+    {"end",            NULL,                         CAF_COMPOSITE_ONLY},
+    {"ost",            comp_attr_osts_get,
+     CAF_REGULAR_ONLY | CAF_VARIABLE},
+    {"extension_size", comp_attr_extension_size_get, CAF_OPTIONAL},
+};
 
 /**
  * Round a size up to the next power of 2
@@ -467,6 +505,160 @@ size_pow2(size_t size)
         pow2 <<= 1;
 
     return pow2;
+}
+
+/* The sstack the values of the component attributes are reserved on: one
+ * per thread, created on first use and emptied after each enriched entry,
+ * so its chunks are reused instead of reallocated. */
+static __thread struct rbh_sstack *scratch;
+
+/**
+ * Reserve room for \p size bytes on the scratch sstack
+ *
+ * A reservation is pushed in one go: it must fit in a single chunk of the
+ * sstack. Component attributes reserve room for one value per component,
+ * and a layout can have enough components for that not to fit in a whole
+ * chunk: when the reservation does not fit, raise the chunk size of the
+ * sstack to the next power of 2 big enough for the reservation and try
+ * again. Only the chunks allocated afterwards are affected, the data
+ * already reserved stays where it is.
+ *
+ * @param size     the number of bytes to reserve
+ *
+ * @return         the address of the reserved bytes on success, NULL on
+ *                 error and errno is set appropriately
+ */
+static void *
+scratch_reserve(size_t size)
+{
+    void *reservation;
+
+    if (scratch == NULL) {
+        /* room for the reservations of all the component attributes */
+        size_t chunk_size = size_pow2(size * ARRAY_SIZE(COMPONENT_ATTRS));
+
+        scratch = rbh_sstack_new(chunk_size);
+    }
+
+    reservation = rbh_sstack_push(scratch, NULL, size);
+    if (reservation != NULL || errno != EINVAL)
+        return reservation;
+
+    /* The reservation does not fit in a whole chunk of the sstack: raise
+     * its chunk size to the next power of 2 big enough for the reservation
+     * and try again. */
+    rbh_sstack_increase_chunk_size(scratch, size_pow2(size));
+    return rbh_sstack_push(scratch, NULL, size);
+}
+
+/**
+ * The component attributes activated for a layout
+ *
+ * Only the attributes applying to the layout (composite or not, directory or
+ * not) are activated, in table order.
+ */
+struct comp_attrs {
+    const struct comp_attr *attrs[ARRAY_SIZE(COMPONENT_ATTRS)];
+    struct comp_attr_state states[ARRAY_SIZE(COMPONENT_ATTRS)];
+    size_t count;
+};
+
+/**
+ * Activate the component attributes to collect for a layout, and reserve
+ * room for their values on the scratch sstack
+ *
+ * An attribute that collects a fixed number of values per component
+ * reserves room for all of them in one go. The ones whose getters collect
+ * a variable number of values per component (CAF_VARIABLE) start with no
+ * room at all: their getter allocates what it needs.
+ *
+ * @param cattrs       the component attributes to activate
+ * @param is_composite whether the layout is composite
+ * @param nb_comp      the number of components of the layout
+ *
+ * @return             0 on success, -1 on error and errno is set
+ *                     appropriately
+ */
+static int
+comp_attrs_init(struct comp_attrs *cattrs, bool is_composite, uint32_t nb_comp)
+{
+    *cattrs = (struct comp_attrs) {0};
+
+    for (size_t i = 0; i < ARRAY_SIZE(COMPONENT_ATTRS); ++i) {
+        const struct comp_attr *attr = &COMPONENT_ATTRS[i];
+        struct comp_attr_state *state;
+
+        if ((attr->flags & CAF_COMPOSITE_ONLY) && !is_composite)
+            continue;
+        if ((attr->flags & CAF_REGULAR_ONLY) && S_ISDIR(mode))
+            continue;
+
+        state = &cattrs->states[cattrs->count];
+        cattrs->attrs[cattrs->count++] = attr;
+
+        if (attr->flags & CAF_VARIABLE)
+            continue;
+
+        state->values = scratch_reserve(nb_comp * sizeof(*state->values));
+        if (state->values == NULL) {
+            /* drop the reservations of this entry, if any */
+            rbh_sstack_clear(scratch);
+            return -1;
+        }
+
+        state->capacity = nb_comp;
+    }
+
+    return 0;
+}
+
+/**
+ * Free the values of the component attributes of an entry
+ *
+ * The values of the CAF_VARIABLE attributes are allocated by their getters
+ * and freed here; the other ones are reserved on the scratch sstack, which
+ * is emptied so its chunks can be reused for the next entry.
+ */
+static void
+comp_attrs_destroy(struct comp_attrs *cattrs)
+{
+    for (size_t i = 0; i < cattrs->count; ++i) {
+        if (cattrs->attrs[i]->flags & CAF_VARIABLE)
+            free(cattrs->states[i].values);
+    }
+
+    rbh_sstack_clear(scratch);
+}
+
+/**
+ * Callback for llapi_layout_comp_iterate(): collect the values of the
+ * active attributes of the current component
+ */
+static int
+comp_attr_collect_cb(struct llapi_layout *layout, void *cbdata)
+{
+    struct comp_attrs *cattrs = (struct comp_attrs *) cbdata;
+
+    for (size_t i = 0; i < cattrs->count; ++i) {
+        if (cattrs->attrs[i]->get == NULL)
+            /* its values are collected by the getter of another attribute */
+            continue;
+
+        if (cattrs->attrs[i]->get(layout, &cattrs->states[i]))
+            return -1;
+    }
+
+    return 0;
+}
+
+static int
+layout_get_nb_comp(struct llapi_layout *layout, void *cbdata)
+{
+    uint32_t *nb_comp = (uint32_t *) cbdata;
+
+    (*nb_comp)++;
+
+    return 0;
 }
 
 /**
@@ -508,36 +700,59 @@ lustre_fill_sequence_pair(const char *key, struct rbh_value *values,
     return fill_sequence_pair(key, values, length, pair, _values);
 }
 
+/**
+ * Collect the values of the active component attributes of \p layout
+ *
+ * For a composite layout, the collection runs for each component, as Lustre
+ * presents them; a plain layout has a single implicit component.
+ */
 static int
-xattrs_fill_layout(struct iterator_data *data, int nb_xattrs,
-                   struct rbh_value_pair *pairs)
+comp_attrs_collect(struct llapi_layout *layout, struct comp_attrs *cattrs)
 {
-    struct rbh_value *values[] = {data->stripe_count, data->stripe_size,
-                                  data->pattern, data->flags, data->pool,
-                                  data->mirror_id, data->begin, data->end};
-    char *keys[] = {"stripe_count", "stripe_size", "pattern", "comp_flags",
-                    "pool", "mirror_id", "begin", "end"};
+    if (llapi_layout_is_composite(layout))
+        return llapi_layout_comp_iterate(layout, comp_attr_collect_cb,
+                                         cattrs);
+
+    return comp_attr_collect_cb(layout, cattrs);
+}
+
+/**
+ * Fill one sequence pair per collected component attribute
+ *
+ * The number of pairs to fill is computed before filling any of them, so a
+ * layout is either fully reported or not at all. All the sequences go
+ * through lustre_fill_sequence_pair(), which grows the values sstack when
+ * needed.
+ */
+static int
+comp_attrs_fill_pairs(struct comp_attrs *cattrs,
+                      struct rbh_value_pair *pairs, int available_pairs)
+{
+    int required_pairs = 0;
     int subcount = 0;
-    int rc;
 
-    for (int i = 0; i < nb_xattrs; ++i) {
-        rc = lustre_fill_sequence_pair(keys[i], values[i], data->comp_index,
-                                       &pairs[subcount++]);
-        if (rc)
-            return -1;
+    for (size_t i = 0; i < cattrs->count; ++i) {
+        const struct comp_attr *attr = cattrs->attrs[i];
+
+        if ((attr->flags & CAF_OPTIONAL) && !cattrs->states[i].present)
+            continue;
+        required_pairs++;
     }
 
-    if (data->ost) {
-        rc = lustre_fill_sequence_pair("ost", data->ost, data->ost_idx,
-                                       &pairs[subcount++]);
-        if (rc)
-            return -1;
+    if (available_pairs < required_pairs) {
+        errno = EOVERFLOW;
+        return -1;
     }
 
-    if (data->has_extension) {
-        rc = lustre_fill_sequence_pair("extension_size", data->extension_size,
-                                       data->comp_index, &pairs[subcount++]);
-        if (rc)
+    for (size_t i = 0; i < cattrs->count; ++i) {
+        const struct comp_attr *attr = cattrs->attrs[i];
+        struct comp_attr_state *state = &cattrs->states[i];
+
+        if ((attr->flags & CAF_OPTIONAL) && !state->present)
+            continue;
+
+        if (lustre_fill_sequence_pair(attr->key, state->values,
+                                      state->length, &pairs[subcount++]))
             return -1;
     }
 
@@ -747,17 +962,12 @@ sanitize_lov_xattr(struct lov_user_md *lum)
 static int
 xattrs_get_layout(int fd, struct rbh_value_pair *pairs, int available_pairs)
 {
-    struct iterator_data data = { .comp_index = 0 };
     struct lov_user_md *lum = NULL;
     struct llapi_layout *layout;
     uint16_t mirror_count = 0;
+    struct comp_attrs cattrs;
     int required_pairs = 0;
     int save_errno = 0;
-    /**
-     * There are 6 layout header components in total, but OST is in its own
-     * list, so we only consider 5 attributes for the main data array allocation
-     */
-    int nb_xattrs = 5;
     uint32_t nb_comp;
     int subcount = 0;
     uint32_t flags;
@@ -872,8 +1082,6 @@ xattrs_get_layout(int fd, struct rbh_value_pair *pairs, int available_pairs)
         if (rc)
             goto err;
 
-        /** The file is composite, so we add 3 more xattrs to the main alloc */
-        nb_xattrs += 3;
         available_pairs -= 2;
 
     } else {
@@ -889,44 +1097,24 @@ xattrs_get_layout(int fd, struct rbh_value_pair *pairs, int available_pairs)
         goto err;
     available_pairs -= 1;
 
-    init_iterator_data(&data, nb_comp, nb_xattrs);
-
-    if (llapi_layout_is_composite(layout)) {
-        rc = llapi_layout_comp_iterate(layout, &xattrs_layout_iterator, &data);
-    } else {
-        rc = fill_iterator_data(layout, &data, 0);
-        data.comp_index = 1;
-    }
-
+    rc = comp_attrs_init(&cattrs, llapi_layout_is_composite(layout), nb_comp);
     if (rc)
-        goto free_data;
+        goto err;
 
-    if (S_ISDIR(mode))
-        required_pairs = nb_xattrs - 1;
-    else
-        required_pairs = nb_xattrs;
+    rc = comp_attrs_collect(layout, &cattrs);
+    if (rc)
+        goto free_cattrs;
 
-    if (data.ost)
-        required_pairs += 1;
-    if (data.has_extension)
-        required_pairs += 1;
-
-    if (available_pairs < required_pairs) {
-        errno = EOVERFLOW;
-        return -1;
-    }
-
-    rc = xattrs_fill_layout(&data, nb_xattrs, &pairs[subcount]);
+    rc = comp_attrs_fill_pairs(&cattrs, &pairs[subcount], available_pairs);
     if (rc < 0)
-        goto free_data;
+        goto free_cattrs;
 
     subcount += rc;
     rc = 0;
 
-free_data:
+free_cattrs:
     save_errno = errno;
-    free(data.stripe_count);
-    free(data.ost);
+    comp_attrs_destroy(&cattrs);
 
 err:
     save_errno = save_errno ? : errno;
@@ -934,6 +1122,27 @@ err:
     free(lum);
     errno = save_errno;
     return rc ? rc : subcount;
+}
+
+/**
+ * Initialize \p state to collect up to \p capacity values
+ */
+static void
+comp_attr_state_init(struct comp_attr_state *state, size_t capacity)
+{
+    state->values = xmalloc(capacity * sizeof(*state->values));
+    state->length = 0;
+    state->capacity = capacity;
+    state->present = false;
+}
+
+/**
+ * Free the values array of \p state
+ */
+static void
+comp_attr_state_destroy(struct comp_attr_state *state)
+{
+    free(state->values);
 }
 
 static int
@@ -953,8 +1162,8 @@ xattrs_get_mdt_info(int fd, struct rbh_value_pair *pairs, int available_pairs)
 
     if (S_ISDIR(mode)) {
         /* Fetch meta data striping for directories only */
+        struct comp_attr_state child_mdt_idx;
         struct lmv_user_mds_data *objects;
-        struct rbh_value *mdt_idx;
         struct lmv_user_md *lum;
         int stripe_count = 256;
         int save_errno = 0;
@@ -996,18 +1205,20 @@ again:
             __builtin_unreachable();
         }
 
-        mdt_idx = xcalloc(lum->lum_stripe_count, sizeof(*mdt_idx));
+        comp_attr_state_init(&child_mdt_idx, lum->lum_stripe_count);
 
         objects = lum->lum_objects;
 
         for (uint32_t i = 0; i < lum->lum_stripe_count; i++)
-            mdt_idx[i] = create_uint32_value(objects[i].lum_mds);
+            child_mdt_idx.values[i] =
+                create_uint32_value(objects[i].lum_mds);
+        child_mdt_idx.length = lum->lum_stripe_count;
 
-        rc = lustre_fill_sequence_pair("child_mdt_idx", mdt_idx,
-                                       lum->lum_stripe_count,
+        rc = lustre_fill_sequence_pair("child_mdt_idx", child_mdt_idx.values,
+                                       child_mdt_idx.length,
                                        &pairs[subcount++]);
         save_errno = errno;
-        free(mdt_idx);
+        comp_attr_state_destroy(&child_mdt_idx);
         errno = save_errno;
         if (rc)
             goto free_lum;
