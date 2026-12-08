@@ -67,4 +67,28 @@ struct source {
     void (*clear_acked_records)(void *source, struct rbh_backend *backend);
 };
 
+/**
+ * The source plugins known to the tools
+ *
+ * This table defines the types of source provided by the backend plugins
+ * and their extensions: it makes each entry's name usable as the path of
+ * a Source URI (eg. the "lustre" of src:lustre:lustre-MDT0000). For an
+ * entry, the tool imports \p plugin and loads \p extension from it (a
+ * NULL \p extension means the source is provided by the plugin itself),
+ * then creates the source by calling the source_new() operation of the
+ * resulting common operations. A source name missing from this table is
+ * not supported (ENOTSUP).
+ */
+static const struct {
+    /** The name of the source, as used in a Source URI */
+    const char *name;
+    /** The backend plugin to import */
+    const char *plugin;
+    /** The extension of \p plugin providing the source, NULL if the
+     *  plugin itself provides it */
+    const char *extension;
+} SOURCE_PLUGINS[] = {
+    { "lustre", "posix", "lustre" },
+};
+
 #endif

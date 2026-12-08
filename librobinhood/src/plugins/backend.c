@@ -122,8 +122,11 @@ rbh_plugin_load_extension(const struct rbh_plugin *super, const char *name)
         return NULL;
 
     extension = rbh_plugin_import(extension_name, symbol);
-    if (!extension)
+    if (!extension) {
+        /* keep the error set by the failed import, not the entry errno */
+        save_errno = errno;
         goto free_symbol;
+    }
 
     if (strcmp(super->name, extension->super)) {
         save_errno = EINVAL;

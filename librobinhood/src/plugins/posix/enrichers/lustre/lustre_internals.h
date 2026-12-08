@@ -19,12 +19,19 @@ struct rbh_config;
 struct rbh_filter_projection;
 struct rbh_value_pair;
 struct rbh_sstack;
+struct rbh_fsevents_metadata;
 
 int
 rbh_lustre_enrich(struct rbh_entry_info *einfo, uint64_t flags,
                   struct rbh_value_pair *pairs,
                   size_t pairs_count,
                   struct rbh_sstack *values);
+
+struct source *
+rbh_lustre_source_new(const char *query,
+                      const struct rbh_value_map *options,
+                      struct rbh_fsevents_metadata *fsevents_md,
+                      struct rbh_backend *backend);
 
 /**
  * The following functions are implementations of the different callbacks of the

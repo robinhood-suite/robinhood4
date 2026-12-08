@@ -25,9 +25,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+#include <robinhood/plugins/backend.h>
 #include <robinhood/alias.h>
-#include <robinhood/backends/lustre.h>
-#include <robinhood/backends/posix.h>
 #include <robinhood/config.h>
 #include <robinhood/list.h>
 #include <robinhood/plugin.h>
@@ -118,26 +117,6 @@ usage(void)
     printf(message, program_invocation_short_name, DEFAULT_BATCH_SIZE);
 }
 
-static char *
-parse_query(const char *query)
-{
-    const char *key = query;
-    char *value;
-    char *equal;
-
-    equal = strchr(query, '=');
-    if (equal == NULL)
-        error(EXIT_FAILURE, EINVAL, "URI's query should be of the form 'key=value', got '%s'",
-              query);
-
-    value = equal + 1;
-    if (strncmp(key, "ack-user", strlen("ack-user")))
-        error(EXIT_FAILURE, EINVAL, "URI's query should only contain the option 'ack-user=<user>', option '%s' unknown",
-              query);
-
-    return value;
-}
-
 static struct source *
 source_from_file_uri(struct rbh_fsevents_metadata *fsevents_md,
                      struct source *(*source_from)(FILE *))
@@ -162,48 +141,53 @@ source_from_file_uri(struct rbh_fsevents_metadata *fsevents_md,
 static struct sink **sink;
 
 static struct source *
-source_from_lustre_uri(const char *username, const char *dump_file,
-                       uint64_t max_changelog,
-                       struct rbh_fsevents_metadata *fsevents_md,
-                       struct rbh_backend *backend)
+source_from_plugin(const char *name, const char *query,
+                   const struct rbh_value_map *options,
+                   struct rbh_fsevents_metadata *fsevents_md,
+                   struct rbh_backend *backend)
 {
-    struct source *(*source_new)(const char *, const char *, uint64_t,
-                                 struct rbh_fsevents_metadata *,
-                                 struct rbh_backend *);
-    char *extension;
-    int save_errno;
+    for (int i = 0; i < ARRAY_SIZE(SOURCE_PLUGINS); i++) {
+        const struct rbh_pe_common_operations *ops;
+        const struct rbh_backend_plugin *plugin;
 
-    /* The changelog reader is provided by the Lustre extension of the POSIX
-     * backend, which is loaded at runtime like any other backend so that
-     * rbh-fsevents itself does not need to be built with Lustre support.
-     */
-    if (asprintf(&extension, "%s-%s-ext", RBH_POSIX_BACKEND_NAME,
-                 RBH_LUSTRE_BACKEND_NAME) < 0)
-        error(EXIT_FAILURE, ENOMEM, "asprintf");
+        if (strcmp(name, SOURCE_PLUGINS[i].name))
+            continue;
 
-    source_new = rbh_plugin_import(extension, "rbh_lustre_source_new");
-    save_errno = errno;
-    free(extension);
-    errno = save_errno;
+        plugin = rbh_backend_plugin_import(SOURCE_PLUGINS[i].plugin);
+        if (plugin == NULL)
+            error(EXIT_FAILURE, 0, "Unable to load the plugin '%s': %s",
+                  SOURCE_PLUGINS[i].plugin, rbh_strerror(errno));
 
-    if (source_new == NULL) {
-        if (errno == RBH_BACKEND_ERROR)
-            error(EXIT_FAILURE, 0, "Unable to load the Lustre backend: %s",
-                  rbh_backend_error);
-        error(EXIT_FAILURE, errno, "Unable to load the Lustre backend");
+        if (SOURCE_PLUGINS[i].extension) {
+            const struct rbh_plugin_extension *ext;
+
+            ext = rbh_plugin_load_extension(&plugin->plugin,
+                                            SOURCE_PLUGINS[i].extension);
+            if (ext == NULL)
+                error(EXIT_FAILURE, 0,
+                      "Unable to load %s extension '%s': %s",
+                      SOURCE_PLUGINS[i].plugin, SOURCE_PLUGINS[i].extension,
+                      rbh_strerror(errno));
+
+            ops = ext->common_ops;
+        } else {
+            ops = plugin->common_ops;
+        }
+
+        return rbh_pe_common_ops_source_new(ops, query, options, fsevents_md,
+                                            backend);
     }
 
-    return source_new(username, dump_file, max_changelog, fsevents_md,
-                      backend);
+    errno = ENOTSUP;
+    return NULL;
 }
 
 static struct source *
-source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
+source_from_uri(const char *uri, const struct rbh_value_map *options,
                 struct rbh_fsevents_metadata *fsevents_md)
 {
     struct source *source = NULL;
     struct rbh_raw_uri *raw_uri;
-    char *username;
     char *colon;
 
     raw_uri = rbh_raw_uri_from_string(uri);
@@ -222,17 +206,11 @@ source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
         fsevents_md->source_read = xstrdup(colon + 1);
     }
 
-    if (raw_uri->query)
-        username = parse_query(raw_uri->query);
-    else
-        username = NULL;
-
-    (void) username;
     if (strcmp(raw_uri->path, "file") == 0) {
         source = source_from_file_uri(fsevents_md, source_from_file);
-    } else if (strcmp(raw_uri->path, "lustre") == 0) {
-        source = source_from_lustre_uri(username, dump_file, max_changelog,
-                                        fsevents_md, sink[0]->backend);
+    } else {
+        source = source_from_plugin(raw_uri->path, raw_uri->query, options,
+                                    fsevents_md, sink[0]->backend);
     }
 
     if (source) {
@@ -240,12 +218,16 @@ source_from_uri(const char *uri, const char *dump_file, uint64_t max_changelog,
         return source;
     }
 
-    error(EX_USAGE, 0, "%s: uri path not supported", raw_uri->path);
+    if (errno == ENOTSUP)
+        error(EX_USAGE, 0, "%s: uri path not supported", raw_uri->path);
+
+    error(EXIT_FAILURE, 0, "failed to create the source '%s': %s", uri,
+          rbh_strerror(errno));
     __builtin_unreachable();
 }
 
 static struct source *
-source_new(const char *arg, const char *dump_file, uint64_t max_changelog,
+source_new(const char *arg, const struct rbh_value_map *options,
            struct rbh_fsevents_metadata *fsevents_md)
 {
     if (strcmp(arg, "-") == 0) {
@@ -255,7 +237,7 @@ source_new(const char *arg, const char *dump_file, uint64_t max_changelog,
     }
 
     if (rbh_is_uri(arg))
-        return source_from_uri(arg, dump_file, max_changelog, fsevents_md);
+        return source_from_uri(arg, options, fsevents_md);
 
     error(EX_USAGE, EINVAL, "%s", arg);
     __builtin_unreachable();
@@ -856,6 +838,36 @@ feed(struct sink **sink, struct source *source,
     return rc;
 }
 
+/* A NULL value is not a valid shape for a value map: only add the
+ * "dump_file" option when one was given (a missing key means "unset").
+ */
+static struct source *
+source_from_args(const char *source_uri, const char *dump_file,
+                 uint64_t max_changelog,
+                 struct rbh_fsevents_metadata *fsevents_md)
+{
+    struct rbh_value_pair opt_pairs[2];
+    struct rbh_value_map options = { .pairs = opt_pairs, .count = 0 };
+    struct source *source;
+
+    if (dump_file) {
+        opt_pairs[options.count].key = "dump_file";
+        opt_pairs[options.count].value = rbh_value_string_new(dump_file);
+        options.count++;
+    }
+
+    opt_pairs[options.count].key = "max_changelog";
+    opt_pairs[options.count].value = rbh_value_uint64_new(max_changelog);
+    options.count++;
+
+    source = source_new(source_uri, &options, fsevents_md);
+
+    for (size_t i = 0; i < options.count; i++)
+        free((void *) opt_pairs[i].value);
+
+    return source;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1074,8 +1086,8 @@ main(int argc, char *argv[])
     for (int i = 0; i < nb_workers; i++)
         sink[i] = sink_new(argv[optind]);
 
-    source = source_new(source_uri, dump_file, max_changelog,
-                        &metadata.fsevents_md);
+    source = source_from_args(source_uri, dump_file, max_changelog,
+                              &metadata.fsevents_md);
 
     if (enrich_builder) {
         if (insert_backend_source(cmd_backend, enrich_builder, sink[0]) &&

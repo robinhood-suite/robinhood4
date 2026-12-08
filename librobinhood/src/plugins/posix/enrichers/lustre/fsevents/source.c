@@ -184,15 +184,46 @@ static const struct source LUSTRE_SOURCE = {
     .clear_acked_records = lustre_changelog_clear_acked_records,
 };
 
+static char *
+parse_query(const char *query)
+{
+    const char *key = query;
+    char *value;
+    char *equal;
+
+    equal = strchr(query, '=');
+    if (equal == NULL)
+        error(EXIT_FAILURE, EINVAL, "URI's query should be of the form 'key=value', got '%s'",
+              query);
+
+    value = equal + 1;
+    if (strncmp(key, "ack-user", strlen("ack-user")))
+        error(EXIT_FAILURE, EINVAL, "URI's query should only contain the option 'ack-user=<user>', option '%s' unknown",
+              query);
+
+    return value;
+}
+
 struct source *
-rbh_lustre_source_new(const char *username, const char *dump_file,
-                      uint64_t max_changelog,
+rbh_lustre_source_new(const char *query, const struct rbh_value_map *options,
                       struct rbh_fsevents_metadata *fsevents_md,
                       struct rbh_backend *backend)
 {
+    const struct rbh_value *value;
     struct lustre_source *source;
+    uint64_t max_changelog;
+    const char *dump_file;
+    const char *username;
 
     source = xmalloc(sizeof(*source));
+
+    username = query ? parse_query(query) : NULL;
+
+    value = rbh_map_find(options, "dump_file");
+    dump_file = value ? value->string : NULL;
+
+    value = rbh_map_find(options, "max_changelog");
+    max_changelog = value ? value->uint64 : 0;
 
     lustre_changelog_iter_init(&source->events, username, dump_file,
                                max_changelog, fsevents_md, backend);

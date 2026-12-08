@@ -275,6 +275,27 @@ all. The backend plugin interface solves this by allowing anyone to implement
 support for their favourite storage technology and have RobinHood applications
 use them just as well as any officially supported backend.
 
+Source plugin
+~~~~~~~~~~~~~
+
+A source is an iterator over the fsevents read from a filesystem, eg. a
+reader of Lustre changelogs. A source is provided by a backend plugin or
+by one of its extensions, through the ``source_new`` operation of their
+common operations, which the tools call with the query and the options of
+the source.
+
+The sources provided by a backend plugin or one of its extensions are
+listed in the ``SOURCE_PLUGINS`` table of ``robinhood/source.h``: each
+entry associates the name of a source, as used in the Source URIs (eg.
+the ``lustre`` of ``src:lustre:lustre-MDT0000``), with the backend plugin
+to import and, optionally, the extension of that plugin providing the
+source. Source URIs whose path names no source of the table are rejected
+as not supported.
+
+To make a new type of source available to the tools, add an entry to the
+table and implement ``source_new`` in the corresponding plugin or
+extension.
+
 URI
 ---
 

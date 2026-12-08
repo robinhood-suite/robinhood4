@@ -75,7 +75,8 @@ import_backend_source(struct filters_context *ctx,
 
     plugin = rbh_backend_plugin_import(plugin_value->string);
     if (plugin == NULL)
-        error(EXIT_FAILURE, errno, "rbh_backend_plugin_import");
+        error(EXIT_FAILURE, 0, "rbh_backend_plugin_import: %s",
+              rbh_strerror(errno));
 
     if (is_plugin) {
         struct rbh_backend_plugin_init_arg arg = {
@@ -95,7 +96,8 @@ import_backend_source(struct filters_context *ctx,
             extension_value->string
         );
         if (ctx->info_pe[pe_count].extension == NULL)
-            error(EXIT_FAILURE, errno, "rbh_plugin_load_extension");
+            error(EXIT_FAILURE, 0, "rbh_plugin_load_extension: %s",
+                  rbh_strerror(errno));
     }
 
     return 1;

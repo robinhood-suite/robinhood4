@@ -169,6 +169,21 @@ struct rbh_pe_common_operations {
      *                      negative value on error
      */
     int (*print_stats)(void *plugin_md, char *buffer, size_t buffer_size);
+
+    /**
+     *  Create an events source
+     *
+     *  @param query    parameters from the uri
+     *  @param options  source-specific options (max_changelog, dump_file, ...)
+     *  @param md       rbh-fsevents metadata
+     *  @param backend  mirror backend
+     *
+     *  @return         the newly created source, NULL on error
+     */
+    struct source *(*source_new)(const char *query,
+                                 const struct rbh_value_map *options,
+                                 struct rbh_fsevents_metadata *md,
+                                 struct rbh_backend *backend);
 };
 
 /**
@@ -301,6 +316,19 @@ rbh_pe_common_ops_print_stats(
 
     errno = ENOTSUP;
     return -1;
+}
+
+static inline struct source *
+rbh_pe_common_ops_source_new(
+    const struct rbh_pe_common_operations *common_ops,
+    const char *query, const struct rbh_value_map *options,
+    struct rbh_fsevents_metadata *md, struct rbh_backend *backend)
+{
+    if (common_ops && common_ops->source_new)
+        return common_ops->source_new(query, options, md, backend);
+
+    errno = ENOTSUP;
+    return NULL;
 }
 
 #endif

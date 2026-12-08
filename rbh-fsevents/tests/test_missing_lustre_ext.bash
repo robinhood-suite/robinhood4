@@ -54,7 +54,7 @@ test_source_load_failure()
     rbh_fsevents src:lustre:lustre-MDT0000 - > /dev/null 2> "$tmpdir/source.log"
     rc=$?
 
-    check_load_failure "source" "Unable to load the Lustre backend" "$rc"
+    check_load_failure "source" "Unable to load posix extension 'lustre'" "$rc"
 }
 
 # Creating the enrichment backend loads the extensions configured for it

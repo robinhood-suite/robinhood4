@@ -22,6 +22,7 @@ static const struct rbh_pe_common_operations LUSTRE_EXTENSION_COMMON_OPS = {
     .undelete = rbh_lustre_undelete,
     .fill_entry_info = rbh_lustre_fill_entry_info,
     .fill_projection = rbh_lustre_fill_projection,
+    .source_new = rbh_lustre_source_new,
 };
 
 const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, LUSTRE) = {
