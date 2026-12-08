@@ -80,29 +80,25 @@ librbh_sqlite_h = configure_file(input: 'sqlite.h.in', output: 'sqlite.h',
                                  configuration: librbh_sqlite_conf)
 
 # Lustre backend
-#
-# The header is always generated: rbh-fsevents can be built without the
-# lustre option, but still needs RBH_LUSTRE_BACKEND_NAME to build the name
-# of the extension's plugin it loads at runtime with rbh_plugin_import(),
-# and enum rbh_lustre_enrich_flags for its unconditionally compiled lustre
-# enricher. It is only installed with the Lustre extension's development
-# files though, as it is of no use where the extension itself is not
-# installed.
+# The ldiskfs plugin includes lustre.h too, to call the lustre enricher:
+# generate it whenever either plugin may be built, but only install it with
+# the lustre plugin, as the RPM spec packages it there.
+if get_option('lustre').enabled() or get_option('ldiskfs').enabled()
+    librbh_lustre_conf = configuration_data()
 
-librbh_lustre_conf = configuration_data()
+    librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_MAJOR', 1)
+    librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_MINOR', 0)
+    librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_RELEASE', 0)
 
-librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_MAJOR', 1)
-librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_MINOR', 0)
-librbh_lustre_conf.set('RBH_LUSTRE_BACKEND_RELEASE', 0)
+    librbh_lustre_version = '@0@.@1@.@2@'.format(
+        librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_MAJOR'),
+        librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_MINOR'),
+        librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_RELEASE')
+    )
 
-librbh_lustre_version = '@0@.@1@.@2@'.format(
-    librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_MAJOR'),
-    librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_MINOR'),
-    librbh_lustre_conf.get('RBH_LUSTRE_BACKEND_RELEASE')
-)
-
-librbh_lustre_h = configure_file(input: 'lustre.h.in', output: 'lustre.h',
-                                 configuration: librbh_lustre_conf)
+    librbh_lustre_h = configure_file(input: 'lustre.h.in', output: 'lustre.h',
+                                     configuration: librbh_lustre_conf)
+endif
 
 if get_option('lustre').enabled()
     install_headers(librbh_lustre_h, subdir: 'robinhood/backends')

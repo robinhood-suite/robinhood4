@@ -25,6 +25,10 @@ struct rbh_entry_info;
 struct rbh_value_pair;
 struct rbh_sstack;
 struct filters_context;
+struct rbh_fsevent_enrich_args;
+struct rbh_enrich_context;
+struct rbh_enrich_request;
+struct rbh_fsevent;
 
 int
 rbh_selinux_setup(void);
@@ -33,6 +37,13 @@ int
 rbh_selinux_enrich(struct rbh_entry_info *einfo, uint64_t flags,
                    struct rbh_value_pair *pairs, size_t pairs_count,
                    struct rbh_sstack *values);
+
+int
+rbh_selinux_enrich_fsevent(struct rbh_fsevent_enrich_args *args,
+                           const struct rbh_enrich_request *req,
+                           struct rbh_enrich_context *ctx,
+                           const struct rbh_fsevent *original);
+
 
 enum rbh_parser_token
 rbh_selinux_check_valid_token(const char *token);

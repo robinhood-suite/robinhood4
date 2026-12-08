@@ -12,6 +12,7 @@ librbh_posix_sparse_ext = library(
         'parser.c',
         'plugin.c',
         'sparse.c',
+        'fsevents.c',
     ],
     version: librbh_sparse_version, # defined in include/robinhood/backends
     link_with: librobinhood,

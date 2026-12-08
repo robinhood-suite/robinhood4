@@ -12,6 +12,7 @@ librbh_posix_retention_ext = library(
         'parser.c',
         'plugin.c',
         'retention.c',
+        'fsevents.c',
     ],
     version: librbh_retention_version, # defined in include/robinhood/backends
     link_with: librobinhood,

@@ -30,9 +30,10 @@ librbh_posix_selinux_ext = library(
         'parser.c',
         'filter.c',
         'action.c',
+        'fsevents.c',
     ],
     version: librbh_selinux_version, # defined in include/robinhood/backends
-    link_with: librobinhood,
+    link_with: [librobinhood, librbh_posix],
     include_directories: rbh_include,
     install: true,
     c_args: '-DHAVE_CONFIG_H',

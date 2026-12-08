@@ -9,16 +9,16 @@
 # include "config.h"
 #endif
 
-#include "internals.h"
-
 #include <backends/posix_extension.h>
 #include <robinhood/backends/retention.h>
 #include <robinhood/config.h>
+#include <robinhood/statx.h>
+#include <robinhood/utils.h>
 
 static __thread const char *retention_attribute = NULL;
 
 static int
-retention_enrich_statx(struct enricher *enricher,
+retention_enrich_statx(struct rbh_fsevent_enrich_args *args,
                        struct rbh_enrich_context *ctx,
                        const struct rbh_fsevent *original)
 {
@@ -27,13 +27,13 @@ retention_enrich_statx(struct enricher *enricher,
     int count;
     int rc;
 
-    n_xattrs = enricher->fsevent.xattrs.count;
-    pairs = enricher->pairs;
+    n_xattrs = args->fsevent->xattrs.count;
+    pairs = args->pairs;
 
-    count = rbh_backend_get_attribute(enricher->backend,
+    count = rbh_backend_get_attribute(args->backend,
                                       RBH_REF_RETENTION | RBH_REF_ALL,
                                       ctx, &pairs[n_xattrs],
-                                      enricher->pair_count - n_xattrs);
+                                      args->pair_count - n_xattrs);
 
     rc = convert_xattrs_with_operation(&pairs[n_xattrs], count, "set",
                                        ctx->values);
@@ -44,7 +44,7 @@ retention_enrich_statx(struct enricher *enricher,
 }
 
 static int
-retention_enrich_xattr(struct enricher *enricher,
+retention_enrich_xattr(struct rbh_fsevent_enrich_args *args,
                        const struct rbh_value_pair *xattr,
                        struct rbh_enrich_context *ctx,
                        const struct rbh_fsevent *original)
@@ -64,15 +64,15 @@ retention_enrich_xattr(struct enricher *enricher,
      * name of the extended attribute. Not replacing the old value would result
      * in a duplicate key in the DB request that isn't allowed.
      */
-    assert(enricher->fsevent.xattrs.count > 0);
-    enricher->fsevent.xattrs.count--;
-    n_xattrs = enricher->fsevent.xattrs.count;
-    pairs = enricher->pairs;
+    assert(args->fsevent->xattrs.count > 0);
+    args->fsevent->xattrs.count--;
+    n_xattrs = args->fsevent->xattrs.count;
+    pairs = args->pairs;
 
-    count = rbh_backend_get_attribute(enricher->backend,
+    count = rbh_backend_get_attribute(args->backend,
                                       RBH_REF_RETENTION | RBH_REF_ALL,
                                       ctx, &pairs[n_xattrs],
-                                      enricher->pair_count - n_xattrs + 1);
+                                      args->pair_count - n_xattrs + 1);
 
     rc = convert_xattrs_with_operation(&pairs[n_xattrs], count, "set",
                                        ctx->values);
@@ -83,10 +83,10 @@ retention_enrich_xattr(struct enricher *enricher,
 }
 
 int
-retention_enrich_fsevent(struct enricher *enricher,
-                         const struct enrich_request *req,
-                         struct rbh_enrich_context *ctx,
-                         const struct rbh_fsevent *original)
+rbh_retention_enrich_fsevent(struct rbh_fsevent_enrich_args *args,
+                             const struct rbh_enrich_request *req,
+                             struct rbh_enrich_context *ctx,
+                             const struct rbh_fsevent *original)
 {
     if (!retention_attribute)
         retention_attribute = rbh_config_get_string(XATTR_EXPIRES_KEY,
@@ -101,12 +101,12 @@ retention_enrich_fsevent(struct enricher *enricher,
     case ET_STATX:
         if (req->statx_mask &
             (RBH_STATX_ATIME | RBH_STATX_MTIME | RBH_STATX_CTIME))
-            return retention_enrich_statx(enricher, ctx, original);
+            return retention_enrich_statx(args, ctx, original);
 
         errno = ENOTSUP;
         return -1;
     case ET_XATTR:
-        return retention_enrich_xattr(enricher, req->xattr, ctx, original);
+        return retention_enrich_xattr(args, req->xattr, ctx, original);
     case ET_INVAL:
         errno = ENOTSUP;
         return -1;

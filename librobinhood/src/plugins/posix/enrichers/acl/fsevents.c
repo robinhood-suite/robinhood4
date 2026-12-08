@@ -12,10 +12,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "internals.h"
 #include <backends/posix_extension.h>
 #include <robinhood/backends/acl.h>
 #include <robinhood/config.h>
+#include <robinhood/utils.h>
 
 
 static bool
@@ -44,24 +44,23 @@ is_acl_xattr_request(const struct rbh_value_pair *xattr)
 }
 
 static int
-acl_enrich_xattr(struct enricher *enricher,
+acl_enrich_xattr(struct rbh_fsevent_enrich_args *args,
                  struct rbh_enrich_context *ctx,
                  const struct rbh_fsevent *original)
 {
-    size_t n_xattrs = enricher->fsevent.xattrs.count;
-    struct rbh_value_pair *pairs = enricher->pairs;
+    size_t n_xattrs = args->fsevent->xattrs.count;
+    struct rbh_value_pair *pairs = args->pairs;
     int count;
     int rc;
 
-    rc = rbh_posix_enrich_open_by_id(ctx, enricher->mount_fd,
-                                     &original->id);
+    rc = rbh_posix_enrich_open_by_id(ctx, args->mount_fd, &original->id);
     if (rc == -1)
         return -1;
 
-    count = rbh_backend_get_attribute(enricher->backend,
+    count = rbh_backend_get_attribute(args->backend,
                                       RBH_AEF_ACL | RBH_AEF_ALL,
                                       ctx, &pairs[n_xattrs],
-                                      enricher->pair_count - n_xattrs);
+                                      args->pair_count - n_xattrs);
     if (count == -1)
         return -1;
 
@@ -76,10 +75,10 @@ acl_enrich_xattr(struct enricher *enricher,
 }
 
 int
-acl_enrich_fsevent(struct enricher *enricher,
-                   const struct enrich_request *req,
-                   struct rbh_enrich_context *ctx,
-                   const struct rbh_fsevent *original)
+rbh_acl_enrich_fsevent(struct rbh_fsevent_enrich_args *args,
+                       const struct rbh_enrich_request *req,
+                       struct rbh_enrich_context *ctx,
+                       const struct rbh_fsevent *original)
 {
     switch (req->type) {
     case ET_XATTR:
@@ -87,14 +86,14 @@ acl_enrich_fsevent(struct enricher *enricher,
             errno = ENOTSUP;
             return -1;
         }
-        return acl_enrich_xattr(enricher, ctx, original);
+        return acl_enrich_xattr(args, ctx, original);
 
     case ET_STATX:
         if (original->upsert.statx == NULL) {
             errno = ENOTSUP;
             return -1;
         }
-        return acl_enrich_xattr(enricher, ctx, original);
+        return acl_enrich_xattr(args, ctx, original);
 
     case ET_INVAL:
         errno = ENOTSUP;

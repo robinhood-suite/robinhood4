@@ -8,17 +8,16 @@
 #include <errno.h>
 #include <error.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-#include <robinhood.h>
+#include <lustre/lustreapi.h>
+#include <linux/lustre/lustre_fid.h>
 
-#include "enricher.h"
-#include "internals.h"
+#include <robinhood.h>
 
 #include <robinhood/backend.h>
 #include <robinhood/backends/lustre.h>
@@ -27,53 +26,66 @@
 #include <robinhood/plugin.h>
 #include <robinhood/utils.h>
 
-static struct rbh_value *(*lustre_fid2path)(const char *mount_path,
-                                            const struct rbh_id *parent_id,
-                                            const char *name,
-                                            struct rbh_sstack *values);
-
-static pthread_once_t lustre_fid2path_once = PTHREAD_ONCE_INIT;
-
-static void
-lustre_fid2path_init(void)
+struct rbh_value *
+lustre_fid2path(const char *mount_path, const struct rbh_id *parent_id,
+                const char *name, struct rbh_sstack *values)
 {
-    char *extension;
-    int save_errno;
+    const struct lu_fid *fid = rbh_lu_fid_from_id(parent_id);
+    size_t name_length = strlen(name);
+    struct rbh_value *value;
+    char fid_str[FID_LEN];
+    long long recno = 0;
+    size_t path_length;
+    int linkno = 0;
+    char *path;
+    int rc;
 
-    /* The fid to path resolution is provided by the Lustre extension of the
-     * POSIX backend, which is loaded at runtime like any other backend so
-     * that rbh-fsevents itself does not need to be built with Lustre
-     * support.
-     */
-    if (asprintf(&extension, "%s-%s-ext", RBH_POSIX_BACKEND_NAME,
-                 RBH_LUSTRE_BACKEND_NAME) < 0)
-        error(EXIT_FAILURE, ENOMEM, "asprintf");
+    path = RBH_SSTACK_PUSH(values, NULL, PATH_MAX);
 
-    lustre_fid2path = rbh_plugin_import(extension, "rbh_lustre_fid2path");
-    save_errno = errno;
-    free(extension);
-    errno = save_errno;
+    rc = sprintf(fid_str, DFID, PFID(fid));
+    if (rc < 0)
+        return NULL;
 
-    if (lustre_fid2path == NULL) {
-        if (errno == RBH_BACKEND_ERROR)
-            error(EXIT_FAILURE, 0, "Unable to load the Lustre backend: %s",
-                  rbh_backend_error);
-        error(EXIT_FAILURE, errno, "Unable to load the Lustre backend");
+    /* lustre path */
+    path[0] = '/';
+    rc = llapi_fid2path(mount_path, fid_str, path + 1,
+                        PATH_MAX - name_length - 2, &recno, &linkno);
+    if (rc) {
+        errno = -rc;
+        return NULL;
     }
-}
 
-void
-lustre_fsevents_enricher_init(void)
-{
-    pthread_once(&lustre_fid2path_once, lustre_fid2path_init);
+    /* If not called on the root, llapi_fid2path_at will return "path/to",
+     * meaning we need to lead the path by a '/' and add one at its end before
+     * appending the file name, thus having "/path/to/file".
+     * But, if called on the root, it will return "/", thus having "///file" as
+     * the file path; we need to truncate the first two slashes before appending
+     * the file name.
+     */
+    if (path[1] == '/' && path[2] == 0)
+        path[0] = 0;
+
+    path_length = strlen(path);
+    /* remove the extra space left in the sstack */
+    rc = rbh_sstack_pop(values, PATH_MAX - (path_length + name_length + 2));
+    if (rc)
+        return NULL;
+
+    path[path_length] = '/';
+    strcpy(&path[path_length + 1], name);
+
+    value = RBH_SSTACK_PUSH(values, NULL, sizeof(*value));
+
+    value->type = RBH_VT_STRING;
+    value->string = path;
+
+    return value;
 }
 
 static int
 enrich_path(const char *mount_path, const struct rbh_id *id, const char *name,
             struct rbh_sstack *xattrs_values, struct rbh_value **_value)
 {
-    pthread_once(&lustre_fid2path_once, lustre_fid2path_init);
-
     *_value = lustre_fid2path(mount_path, id, name, xattrs_values);
     if (*_value == NULL)
         return -1;
@@ -100,7 +112,7 @@ rbh_lustre_enrich_statx(struct rbh_enrich_context *ctx, int flags,
 
 
 static int
-lustre_enrich_xattr(struct enricher *enricher,
+lustre_enrich_xattr(struct rbh_fsevent_enrich_args *args,
                     const struct rbh_value_pair *xattr,
                     struct rbh_enrich_context *ctx,
                     const struct rbh_fsevent *original)
@@ -111,26 +123,25 @@ lustre_enrich_xattr(struct enricher *enricher,
     size_t n_xattrs;
     int rc;
 
-    n_xattrs = enricher->fsevent.xattrs.count;
-    pairs = enricher->pairs;
+    n_xattrs = args->fsevent->xattrs.count;
+    pairs = args->pairs;
 
     if (!strcmp(xattr->key, "lustre")) {
         int count;
 
-        rc = rbh_posix_enrich_open_by_id(ctx, enricher->mount_fd,
-                                         &original->id);
+        rc = rbh_posix_enrich_open_by_id(ctx, args->mount_fd, &original->id);
         if (rc == -1)
             return rc;
 
         rc = rbh_posix_enrich_statx(ctx, STATX_FLAGS, RBH_STATX_MODE,
-                                    &enricher->statx);
+                                    args->statx);
         if (rc == -1)
             return rc;
 
-        count = rbh_backend_get_attribute(enricher->backend,
+        count = rbh_backend_get_attribute(args->backend,
                                           RBH_LEF_LUSTRE | RBH_LEF_ALL_NOFID,
                                           ctx, &pairs[n_xattrs],
-                                          enricher->pair_count - n_xattrs);
+                                          args->pair_count - n_xattrs);
 
         rc = convert_xattrs_with_operation(&pairs[n_xattrs], count, "set",
                                            ctx->values);
@@ -143,7 +154,7 @@ lustre_enrich_xattr(struct enricher *enricher,
         struct rbh_value *value;
         int size;
 
-        size = enrich_path(enricher->mount_path, original->link.parent_id,
+        size = enrich_path(args->mount_path, original->link.parent_id,
                            original->link.name, ctx->values, &value);
         if (size == -1)
             return -1;
@@ -159,11 +170,11 @@ lustre_enrich_xattr(struct enricher *enricher,
              * XXX: Maybe we should have a fallback when we can't use
              * open_by_handle_at() and use open() with the path ?
              * */
-           if(asprintf(&path, "%s%s", enricher->mount_path, value->string) < 0)
+           if(asprintf(&path, "%s%s", args->mount_path, value->string) < 0)
                 return -1;
 
             rc = rbh_lustre_enrich_statx(ctx, STATX_FLAGS, RBH_STATX_MODE,
-                                         &enricher->statx, path);
+                                         args->statx, path);
 
             free(path);
             if (rc == -1)
@@ -173,8 +184,8 @@ lustre_enrich_xattr(struct enricher *enricher,
                 return 0;
         }
 
-        pairs[enricher->fsevent.xattrs.count].key = "path";
-        pairs[enricher->fsevent.xattrs.count].value = value;
+        pairs[args->fsevent->xattrs.count].key = "path";
+        pairs[args->fsevent->xattrs.count].value = value;
 
         return size;
     } else {
@@ -184,17 +195,17 @@ lustre_enrich_xattr(struct enricher *enricher,
 }
 
 int
-lustre_enrich_fsevent(struct enricher *enricher,
-                      const struct enrich_request *req,
-                      struct rbh_enrich_context *ctx,
-                      const struct rbh_fsevent *original)
+rbh_lustre_enrich_fsevent(struct rbh_fsevent_enrich_args *args,
+                          const struct rbh_enrich_request *req,
+                          struct rbh_enrich_context *ctx,
+                          const struct rbh_fsevent *original)
 {
     switch (req->type) {
     case ET_STATX:
         errno = ENOTSUP;
         return -1;
     case ET_XATTR:
-        return lustre_enrich_xattr(enricher, req->xattr, ctx, original);
+        return lustre_enrich_xattr(args, req->xattr, ctx, original);
     case ET_INVAL:
         errno = ENOTSUP;
         return -1;

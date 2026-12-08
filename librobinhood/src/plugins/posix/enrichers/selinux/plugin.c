@@ -30,4 +30,5 @@ const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, SELINUX) = {
     },
     .enrich          = rbh_selinux_enrich,
     .setup_enricher  = rbh_selinux_setup,
+    .enrich_fsevent  = rbh_selinux_enrich_fsevent,
 };

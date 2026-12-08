@@ -24,9 +24,10 @@ librbh_posix_acl_ext = library(
         'filter.c',
         'parser.c',
         'action.c',
+        'fsevents.c',
     ],
     version: librbh_acl_version, # defined in include/robinhood/backends
-    link_with: librobinhood,
+    link_with: [librobinhood, librbh_posix],
     include_directories: rbh_include,
     install: true,
     c_args: '-DHAVE_CONFIG_H',

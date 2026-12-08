@@ -22,20 +22,6 @@ libatomic = cc.find_library('libatomic', has_headers: ['stdatomic.h'],
 extra_sources = []
 extra_args = []
 
-if get_option('selinux').enabled()
-    extra_sources += [
-        'src/enrichers/posix/selinux.c',
-    ]
-    extra_args += ['-DHAVE_SELINUX']
-endif
-
-if get_option('acl').enabled()
-    extra_sources += [
-        'src/enrichers/posix/acl.c',
-    ]
-    extra_args += ['-DHAVE_ACL']
-endif
-
 includes = include_directories('.', 'include')
 
 fsevents_lib = static_library(
@@ -46,10 +32,7 @@ fsevents_lib = static_library(
         'src/deduplicator/hash.c',
         'src/deduplicator/rbh_fsevent_utils.c',
         'src/enricher.c',
-        'src/enrichers/posix/lustre.c',
         'src/enrichers/posix/posix.c',
-        'src/enrichers/posix/retention.c',
-        'src/enrichers/posix/sparse.c',
         'src/info.c',
         'src/stats.c',
         'src/sources/yaml_file.c',

@@ -35,4 +35,5 @@ const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, LUSTRE) = {
         .common_ops  = &LUSTRE_EXTENSION_COMMON_OPS,
     },
     .enrich = rbh_lustre_enrich,
+    .enrich_fsevent = rbh_lustre_enrich_fsevent,
 };

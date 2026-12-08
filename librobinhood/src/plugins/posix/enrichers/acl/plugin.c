@@ -29,4 +29,5 @@ const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, ACL) = {
         .common_ops  = &ACL_EXTENSION_COMMON_OPS,
     },
     .enrich         = rbh_acl_enrich,
+    .enrich_fsevent = rbh_acl_enrich_fsevent,
 };

@@ -48,6 +48,7 @@ librbh_posix_lustre_ext = library(
         'fsevents/source.c',
         'fsevents/source_reader.c',
         'fsevents/stats.c',
+        'fsevents/enricher.c',
         'filter.c',
         'helper.c',
         'lustre.c',

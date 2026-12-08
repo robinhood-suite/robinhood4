@@ -49,6 +49,40 @@ typedef struct rbh_mut_iterator *(*iter_new_t)(struct rbh_metadata *,
                                                const char *, const char *, int,
                                                bool, bool, bool);
 
+enum rbh_enrich_type {
+    ET_INVAL,
+    ET_STATX,
+    ET_XATTR,
+};
+
+struct rbh_enrich_request {
+    enum rbh_enrich_type type;
+
+    union {
+        const struct rbh_value_pair *xattr;
+        uint64_t statx_mask;
+    };
+};
+
+struct rbh_fsevent_enrich_args {
+    struct rbh_backend *backend;
+    int mount_fd;
+    const char *mount_path;
+
+    struct rbh_value_pair *pairs;
+    size_t pair_count;
+
+    struct rbh_fsevent *fsevent;
+    struct rbh_statx *statx;
+};
+
+typedef int (*fsevent_enricher_t)(
+    struct rbh_fsevent_enrich_args *args,
+    const struct rbh_enrich_request *req,
+    struct rbh_enrich_context *ctx,
+    const struct rbh_fsevent *original
+);
+
 struct posix_iterator {
     struct rbh_mut_iterator iterator;
     const struct rbh_posix_extension **enrichers;
@@ -77,6 +111,7 @@ struct rbh_posix_extension {
     iter_new_t iter_new;
     enricher_t enrich;
     int (*setup_enricher)(void);
+    fsevent_enricher_t enrich_fsevent;
 };
 
 int
@@ -95,6 +130,18 @@ struct posix_backend {
     int statx_sync_type;
     const struct rbh_posix_extension **enrichers;
 };
+
+static inline const struct rbh_posix_extension *const *
+rbh_posix_get_enrichers(const struct rbh_backend *backend)
+{
+    const struct posix_backend *posix;
+
+    assert(backend->id == RBH_BI_POSIX);
+
+    posix = (const struct posix_backend *)backend;
+
+    return posix->enrichers;
+}
 
 struct posix_branch_backend {
     struct posix_backend posix;

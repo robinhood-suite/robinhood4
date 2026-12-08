@@ -30,4 +30,5 @@ const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, SPARSE) = {
     },
     .enrich         = rbh_sparse_enrich,
     .setup_enricher = rbh_sparse_setup,
+    .enrich_fsevent = rbh_sparse_enrich_fsevent,
 };

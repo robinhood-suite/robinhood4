@@ -31,4 +31,5 @@ const struct rbh_posix_extension RBH_BACKEND_EXTENDS(POSIX, RETENTION) = {
     },
     .enrich         = rbh_retention_enrich,
     .setup_enricher = rbh_retention_setup,
+    .enrich_fsevent = rbh_retention_enrich_fsevent,
 };

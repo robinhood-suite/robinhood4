@@ -424,22 +424,32 @@ static __thread struct rbh_sstack *xattrs_values;
 
 static int
 posix_extension_enrich(struct enricher *enricher,
-                       const struct enrich_request *req,
+                       const struct rbh_enrich_request *req,
                        const struct rbh_fsevent *original,
                        struct rbh_enrich_context *ctx)
 {
+    const struct rbh_posix_extension *const *extensions;
+    struct rbh_fsevent_enrich_args args = {
+        .backend = enricher->backend,
+        .mount_fd = enricher->mount_fd,
+        .mount_path = enricher->mount_path,
+        .pairs = enricher->pairs,
+        .pair_count = enricher->pair_count,
+        .fsevent = &enricher->fsevent,
+        .statx = &enricher->statx,
+    };
     int n_attrs = 0;
 
-    if (enricher->n_extensions == 0)
+    extensions = rbh_posix_get_enrichers(enricher->backend);
+    if (extensions == NULL)
         return 0;
 
-    errno = 0;
-    for (size_t i = 0; i < enricher->n_extensions; i++) {
-        enrich_xattr_t ext_enrich =
-            enricher->extension_enrichers[i].enrich_xattr;
+    for (size_t i = 0; extensions[i]; i++) {
         int subcount;
 
-        subcount = ext_enrich(enricher, req, ctx, original);
+        errno = 0;
+
+        subcount = extensions[i]->enrich_fsevent(&args, req, ctx, original);
         if (subcount == -1) {
             if (errno == ENOTSUP)
                 continue;
@@ -546,9 +556,9 @@ posix_enrich(struct enricher *enricher,
              struct rbh_enrich_context *ctx)
 {
     struct rbh_statx *statxbuf = &enricher->statx;
+    struct rbh_enrich_request req = {0};
     int mount_fd = enricher->mount_fd;
     char *symlink = enricher->symlink;
-    struct enrich_request req = {0};
     uint32_t statx_mask;
 
     if (xattrs_values == NULL)
@@ -615,8 +625,6 @@ static int
 enrich(struct enricher *enricher, const struct rbh_fsevent *original)
 {
     struct rbh_fsevent *enriched = &enricher->fsevent;
-    struct rbh_value_pair *pairs = enricher->pairs;
-    size_t pair_count = enricher->pair_count;
     struct rbh_enrich_context ctx = {0};
 
     *enriched = *original;
@@ -631,14 +639,16 @@ enrich(struct enricher *enricher, const struct rbh_fsevent *original)
             /* XXX: this could be made more efficient by copying ranges of
              *      xattrs (ie. "pairs") after each occurence of "rbh-fsevents".
              */
-            if (enriched->xattrs.count + 1 >= pair_count) {
+            if (enriched->xattrs.count + 1 >= enricher->pair_count) {
                 void *tmp;
 
-                tmp = xreallocarray(pairs, pair_count << 1, sizeof(*pairs));
-                enricher->pairs = pairs = tmp;
-                enricher->pair_count = pair_count = pair_count << 1;
+                tmp = xreallocarray(enricher->pairs, enricher->pair_count << 1,
+                                    sizeof(*enricher->pairs));
+                enricher->pairs = tmp;
+                enricher->pair_count = enricher->pair_count << 1;
             }
-            pairs[enriched->xattrs.count++] = original->xattrs.pairs[i];
+            enricher->pairs[enriched->xattrs.count++] =
+                original->xattrs.pairs[i];
             continue;
         }
 
@@ -650,13 +660,13 @@ enrich(struct enricher *enricher, const struct rbh_fsevent *original)
 
         for (size_t i = 0; i < partials->count; i++) {
             if (posix_enrich(enricher, &partials->pairs[i],
-                             &pairs, &pair_count, enriched,
-                             original, &ctx) == -1)
+                             &enricher->pairs, &enricher->pair_count,
+                             enriched, original, &ctx) == -1)
                 return -1;
         }
 
     }
-    enriched->xattrs.pairs = pairs;
+    enriched->xattrs.pairs = enricher->pairs;
 
     return 0;
 }
@@ -806,7 +816,6 @@ posix_enricher_iter_destroy(void *iterator)
         xattrs_values = NULL;
     }
 
-    free(enricher->extension_enrichers);
     free(enricher->symlink);
     free(enricher->pairs);
     free(enricher);
@@ -822,90 +831,6 @@ static const struct rbh_iterator POSIX_ENRICHER_ITERATOR = {
 };
 
 #define INITIAL_PAIR_COUNT (1 << 7)
-
-static void
-setup_enrichers(struct enricher *enricher, const char *type,
-                struct rbh_value *enrichers)
-{
-    /* rbh_config_find should make sure of this */
-    assert(enrichers->type == RBH_VT_SEQUENCE);
-
-    enricher->n_extensions = enrichers->sequence.count;
-    enricher->extension_enrichers = xmalloc(
-        sizeof(*enricher->extension_enrichers) * enricher->n_extensions
-        );
-
-    for (size_t i = 0; i < enrichers->sequence.count; i++) {
-        const char *name;
-
-        if (enrichers->sequence.values[i].type != RBH_VT_STRING)
-            error(EXIT_FAILURE, 0, "%s: invalid enricher type '%s', expected string",
-                  type,
-                  value_type2str(enrichers->sequence.values[i].type));
-
-        name = enrichers->sequence.values[i].string;
-
-        if (!strcmp(name, "lustre")) {
-            enricher->extension_enrichers[i].name = "lustre";
-            enricher->extension_enrichers[i].enrich_xattr =
-                lustre_enrich_fsevent;
-            lustre_fsevents_enricher_init();
-            continue;
-        } else if (!strcmp(name, "retention")) {
-            enricher->extension_enrichers[i].name = "retention";
-            enricher->extension_enrichers[i].enrich_xattr =
-                retention_enrich_fsevent;
-            continue;
-        } else if (!strcmp(name, "sparse")) {
-            enricher->extension_enrichers[i].name = "sparse";
-            enricher->extension_enrichers[i].enrich_xattr =
-                sparse_enrich_fsevent;
-            continue;
-#ifdef HAVE_ACL
-        } else if (!strcmp(name, "acl")) {
-            enricher->extension_enrichers[i].name = "acl";
-            enricher->extension_enrichers[i].enrich_xattr =
-                acl_enrich_fsevent;
-            continue;
-#endif
-#ifdef HAVE_SELINUX
-        } else if (!strcmp(name, "selinux")) {
-            enricher->extension_enrichers[i].name = "selinux";
-            enricher->extension_enrichers[i].enrich_xattr =
-                selinux_enrich_fsevent;
-            continue;
-#endif
-        } else {
-            error(EXIT_FAILURE, 0,  "Unknown enricher '%s'", name);
-        }
-    }
-}
-
-static void
-setup_fsevent_enrichers(struct enricher *enricher, const char *type)
-{
-    struct rbh_value enrichers;
-    int rc;
-
-    enricher->extension_enrichers = NULL;
-    enricher->n_extensions = 0;
-
-    if (!type)
-        return;
-
-    rc = rbh_config_find_backend(type, "enrichers", &enrichers,
-                                 RBH_VT_SEQUENCE);
-    switch (rc) {
-    case KPR_FOUND:
-        setup_enrichers(enricher, type, &enrichers);
-        break;
-    case KPR_NOT_FOUND:
-        break;
-    case KPR_ERROR:
-        error(EXIT_FAILURE, errno, "faild to retrieve 'enrichers' key in configuration");
-        break;
-    }
-}
 
 struct rbh_iterator *
 posix_iter_enrich(struct enrich_iter_builder *builder,
@@ -934,7 +859,6 @@ posix_iter_enrich(struct enrich_iter_builder *builder,
     enricher->skip_error = skip_error;
     enricher->missing_logs = missing_logs;
     enricher->fsevents_md = builder->fsevents_md;
-    setup_fsevent_enrichers(enricher, builder->type);
 
     return &enricher->iterator;
 }
@@ -1030,15 +954,19 @@ destroy_source_backends_sstack(void)
 static struct rbh_value_map *
 posix_enrich_iter_builder_get_source_backends(void *_builder)
 {
+    const struct rbh_posix_extension *const *extensions;
     struct enrich_iter_builder *builder = _builder;
     struct rbh_value *backend_source_sequence;
-    struct enricher enricher = { 0 };
     struct rbh_value_map *map_value;
     struct rbh_value_pair *pair;
     struct rbh_value *backends;
+    size_t count = 0;
     int i;
 
-    setup_fsevent_enrichers(&enricher, builder->type);
+    extensions = rbh_posix_get_enrichers(builder->backend);
+
+    while (extensions && extensions[count])
+        count++;
 
     if (source_backends_sstack == NULL)
         source_backends_sstack = rbh_sstack_new(
@@ -1046,10 +974,10 @@ posix_enrich_iter_builder_get_source_backends(void *_builder)
         );
 
     backends = RBH_SSTACK_PUSH(source_backends_sstack, NULL,
-                               (enricher.n_extensions + 1) * sizeof(*backends));
+                               (count + 1) * sizeof(*backends));
 
-    for (i = 0; i < enricher.n_extensions; ++i) {
-        const char *name = enricher.extension_enrichers[i].name;
+    for (i = 0; i < count; ++i) {
+        const char *name = extensions[i]->extension.name;
 
         backends[i].type = RBH_VT_MAP;
         backends[i].map = rbh_posix_get_source_map(false, name,
@@ -1064,7 +992,7 @@ posix_enrich_iter_builder_get_source_backends(void *_builder)
                                               sizeof(*backend_source_sequence));
     backend_source_sequence->type = RBH_VT_SEQUENCE;
     backend_source_sequence->sequence.values = backends;
-    backend_source_sequence->sequence.count = enricher.n_extensions + 1;
+    backend_source_sequence->sequence.count = count + 1;
 
     pair = RBH_SSTACK_PUSH(source_backends_sstack, NULL, sizeof(*pair));
     pair->key = "backend_source";
@@ -1074,8 +1002,6 @@ posix_enrich_iter_builder_get_source_backends(void *_builder)
                                 sizeof(*map_value));
     map_value->pairs = pair;
     map_value->count = 1;
-
-    free(enricher.extension_enrichers);
 
     return map_value;
 }
@@ -1104,12 +1030,33 @@ const struct enrich_iter_builder POSIX_ENRICH_ITER_BUILDER = {
     .ops = &POSIX_ENRICH_ITER_BUILDER_OPS,
 };
 
+static void
+validate_fsevent_enrichers(const struct rbh_backend *backend)
+{
+    const struct rbh_posix_extension *const *extensions;
+
+    extensions = rbh_posix_get_enrichers(backend);
+    if (!extensions)
+        return;
+
+    for (size_t i = 0; extensions[i]; i++) {
+        const struct rbh_posix_extension *ext = extensions[i];
+
+        if (!ext->enrich_fsevent)
+            error(EXIT_FAILURE, ENOTSUP,
+                  "Extension '%s' does not support fsevent enrichment",
+                  ext->extension.name);
+    }
+}
+
 struct enrich_iter_builder *
 posix_enrich_iter_builder(struct rbh_backend *backend, const char *type,
                           const char *mount_path,
                           struct rbh_fsevents_metadata *fsevents_md)
 {
     struct enrich_iter_builder *builder;
+
+    validate_fsevent_enrichers(backend);
 
     builder = xmalloc(sizeof(*builder));
 
