@@ -400,10 +400,10 @@ test_path_without_start()
     rbh_sync "rbh:posix:." "rbh:$db:$testdb"
 
     rbh_find "rbh:$db:$testdb" -printf "%P\n" | sort |
-        difflines "" "file" "tmp" "tmp/test" "tmp/test/blob"
+        difflines "." "file" "tmp" "tmp/test" "tmp/test/blob"
 
     rbh_find "rbh:$db:$testdb#tmp" -printf "%P\n" | sort |
-        difflines "" "test" "test/blob"
+        difflines "." "test" "test/blob"
 }
 
 test_id()

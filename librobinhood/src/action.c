@@ -323,8 +323,11 @@ remove_start_point(const char *path, const char *backend)
     size_t branch_len;
     char *branch;
 
+    /* Display the filesystem root as "." (as fsentry_relative_path() does),
+     * not as an empty string.
+     */
     if (*path == '/' && *(path + 1) == 0)
-        return "";
+        return ".";
 
     // Get the branch point which is after the #
     branch = strchr(backend, '#');
@@ -338,10 +341,10 @@ remove_start_point(const char *path, const char *backend)
     branch_len = strlen(branch);
 
     /* If the path after the branch is empty, it corresponds to the branch point
-     * so we return an empty string.
+     * so we return "." like the filesystem root.
      */
     if (path[branch_len + 1] == 0)
-        return "";
+        return ".";
 
     // Otherwise return the path after the branch and the '/'
     return &path[branch_len + 2];

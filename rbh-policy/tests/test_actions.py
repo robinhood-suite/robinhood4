@@ -232,6 +232,47 @@ declare_policy(
                           f"Expected dir not found in the log: {relpath}")
 
 
+    def test_log_action_root_entry(self):
+        """
+        Verify that the log action displays the filesystem root as "." with
+        %P instead of as an empty string.
+        """
+        config_path = self._write_config("""
+from rbhpolicy.config.core import *
+
+config(
+    filesystem = "rbh:posix:{fs}",
+    database = "rbh:mongo:{db}",
+    evaluation_interval = "5s"
+)
+
+declare_policy(
+    name = "test_log_root_policy",
+    target = (Type == "d"),
+    action = action.log,
+    parameters = {"format": "path=%P"},
+    trigger = Always
+)
+""")
+
+        result = self._run_policy(config_path, "test_log_root_policy")
+        self.assertEqual(result.returncode, 0,
+                         f"rbh-policy.py failed:\nstdout:\n{result.stdout}\n"
+                         f"stderr:\n{result.stderr}")
+
+        output = result.stdout
+
+        # The filesystem root must be displayed as "." and not as an empty
+        # string
+        self.assertIn("LogAction | path=.\n", output)
+        self.assertNotIn("LogAction | path=\n", output)
+
+        # The other directories are displayed without the leading '/'
+        for relpath in ("filedir", "filedir/test1", "filedir/test1/test2"):
+            self.assertIn(f"LogAction | path={relpath}", output,
+                          f"Expected directory not found in the log: {relpath}")
+
+
     def test_log_action_with_rule_and_count_limits(self):
         """
         Verify that count limits are respected independently for:

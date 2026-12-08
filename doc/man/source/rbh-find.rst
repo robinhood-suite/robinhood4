@@ -80,6 +80,11 @@ actions:
     | -fprintf
     | -ls
 
+Note however that the '%P' directive of the `-[f]printf` action behaves
+differently from GNU find's for the starting point itself: the root of the
+filesystem, as well as the branch point of a branched backend (e.g.
+'rbh:mongo:mydb#mydir'), is displayed as '.' instead of an empty string.
+
 Similarly to predicates, directives for the `-[f]printf` action are on a
 per-backend basis, so use `rbh-find`'s helper to know the available directives.
 However, POSIX native directives are written as they are in GNU's find, but
