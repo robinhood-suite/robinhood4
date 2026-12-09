@@ -19,6 +19,9 @@ include:
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_PIPELINE_SOURCE == "web"
+    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
+      rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 Sync to Github:
     stage: sync
@@ -35,22 +38,3 @@ Sync to Github:
         - git remote add github https://github.com/robinhood-suite/robinhood4 || true
         - git remote set-url --push github https://$GITLAB_MIRRORING_USER_TOKEN@github.com/robinhood-suite/robinhood4
         - git push github main
-
-AI Diagnosis:
-    stage: .post
-    when: on_failure
-    allow_failure: true
-    rules:
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    variables:
-        REVIEW_LOGS_PROJECT_ID: $CI_PROJECT_ID
-        REVIEW_MR_IID: $CI_MERGE_REQUEST_IID
-        REVIEW_TARGET_PROJECT: $CI_PROJECT_PATH
-        REVIEW_TARGET_PROJECT_ID: $CI_PROJECT_ID
-        REVIEW_TARGET_SHA: $CI_COMMIT_SHA
-        REVIEW_TARGET_BRANCH: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
-        REVIEW_TRIGGER: "diagnose"
-    trigger:
-        include:
-            - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
-        strategy: mirror
