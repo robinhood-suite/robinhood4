@@ -1,36 +1,56 @@
 stages:
-- CI
-- Sync
+    - review
+    - simple
+    - full
+    - sync
 
-Non-regression tests:
-    stage: CI
-    rules:
+variables:
+    CI_CCC_PARTITION: "nonreg"
+    CI_CCC_NUM_CORES: "32"
+    CI_CCC_TIMELIMIT: "120"
+
+include:
+    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
+      rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-          variables:
-              RBH4_CI_STEP: "ci + ai-review"
-              GIT_BRANCH: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME
-              REVIEW_MR_IID: $CI_MERGE_REQUEST_IID
-              REVIEW_TARGET_PROJECT: $CI_PROJECT_PATH
-              REVIEW_TARGET_PROJECT_ID: $CI_PROJECT_ID
-              REVIEW_TARGET_SHA: $CI_COMMIT_SHA
-              REVIEW_TARGET_BRANCH: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
+      inputs:
+        stream_logs: true
+    - local: '/gitlab-ci/ci.yml'
+      rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_PIPELINE_SOURCE == "web"
-          variables:
-              GIT_BRANCH: $CI_COMMIT_BRANCH
-              RBH4_CI_STEP: "ci"
-    trigger:
-        project: st/robinhood4-dev/robinhood4-ci
-        branch: main
-        strategy: mirror
 
 Sync to Github:
-    stage: Sync
+    stage: sync
     rules:
         - if: $CI_COMMIT_BRANCH == "main"
         - if: $CI_PIPELINE_SOURCE == "web"
     variables:
-        RBH4_CI_STEP: "sync"
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        http_proxy: $HTTP_PROXY_ADDR
+        https_proxy: $HTTP_PROXY_ADDR
+    script:
+        - git checkout main
+        - git remote add github https://github.com/robinhood-suite/robinhood4 || true
+        - git remote set-url --push github https://$GITLAB_MIRRORING_USER_TOKEN@github.com/robinhood-suite/robinhood4
+        - git push github main
+
+AI Diagnosis:
+    stage: .post
+    when: on_failure
+    allow_failure: true
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    variables:
+        REVIEW_LOGS_PROJECT_ID: $CI_PROJECT_ID
+        REVIEW_MR_IID: $CI_MERGE_REQUEST_IID
+        REVIEW_TARGET_PROJECT: $CI_PROJECT_PATH
+        REVIEW_TARGET_PROJECT_ID: $CI_PROJECT_ID
+        REVIEW_TARGET_SHA: $CI_COMMIT_SHA
+        REVIEW_TARGET_BRANCH: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
+        REVIEW_TRIGGER: "diagnose"
     trigger:
-        project: st/robinhood4-dev/robinhood4-ci
-        branch: main
+        include:
+            - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
         strategy: mirror

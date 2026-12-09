@@ -1,0 +1,111 @@
+.common:
+    tags: [storage-dev]
+    timeout: "3 hours"
+
+.common_simple_test:
+    image: "gitlab-ocean8.10"
+    extends: [.common]
+    needs: []
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+
+workflow:
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+
+ACL Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --acl
+
+MPI Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --mpi
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --mpi
+
+MPI + MFU Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --mpi --mfu
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --mpi --mfu
+
+POSIX Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands
+
+S3 Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --s3
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --s3
+
+S3 + MPI Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --s3 --mpi
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --s3 --mpi
+
+#SELinux Test:
+    #stage: simple
+    #extends: [.common_simple_test]
+    #before_script:
+        #- ./gitlab-ci/install-dependencies.sh --selinux
+    #script:
+        #- ./gitlab-ci/rbh-v4-ci.sh --all-commands --selinux
+
+Lustre Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --lustre
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --lustre
+
+Ldiskfs Test:
+    stage: simple
+    extends: [.common_simple_test]
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --lustre --ldiskfs
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --lustre --ldiskfs
+
+#Docker CI:
+#    stage: full
+#    extends: [.common]
+#    variables:
+#        CI_CCC_WITH_DOCKER: "true"
+#    before_script:
+#        - ./gitlab-ci/install-dependencies.sh --mpi --s3
+#    script:
+#        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --mpi --s3
+
+Ocean-8.10 CI:
+    stage: full
+    image: "gitlab-ocean8.10"
+    extends: [.common]
+    needs: ["Lustre Test"]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --ci
+    script:
+        - ./gitlab-ci/rbh-v4-ci.sh --ci
