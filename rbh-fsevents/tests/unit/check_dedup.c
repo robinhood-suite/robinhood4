@@ -524,6 +524,72 @@ START_TEST(dedup_upsert_statx_symlink)
 }
 END_TEST
 
+START_TEST(dedup_upsert_symlink_statx)
+{
+    struct rbh_fsevents_metadata fsevents_md;
+    struct rbh_mut_iterator *deduplicator;
+    struct source *fake_source = NULL;
+    struct rbh_fsevent fake_events[2];
+    struct rbh_mut_iterator *events;
+    const struct rbh_fsevent *event;
+    struct rbh_statx stat;
+    struct sub_batch *sub_batch;
+    struct rbh_id *id;
+
+    memset(&stat, 0, sizeof(stat));
+    id = fake_id();
+
+    stat.stx_mask = RBH_STATX_MTIME;
+    stat.stx_mtime.tv_sec = 4321;
+
+    fake_symlink(&fake_events[0], id);
+    fake_upsert(&fake_events[1], id, RBH_STATX_MTIME, &stat);
+
+    fake_source = event_list_source(fake_events, 2);
+    ck_assert_ptr_nonnull(fake_source);
+
+    deduplicator = deduplicator_new(20, fake_source, 1, &fsevents_md);
+    ck_assert_ptr_nonnull(deduplicator);
+
+    events = rbh_mut_iter_next(deduplicator);
+    ck_assert_ptr_nonnull(events);
+
+    sub_batch = rbh_mut_iter_next(events);
+    ck_assert_ptr_nonnull(sub_batch);
+
+    event = rbh_iter_next(sub_batch->fsevents);
+    ck_assert_ptr_nonnull(event);
+    ck_assert_int_eq(event->type, RBH_FET_UPSERT);
+    ck_assert_str_eq(event->xattrs.pairs[0].key, "rbh-fsevents");
+    ck_assert_int_eq(event->xattrs.pairs[0].value->type, RBH_VT_MAP);
+    ck_assert_int_eq(event->xattrs.pairs[0].value->map.count, 2);
+
+    /* the symlink-only cached upsert had no statx mask: a copy of the
+     * incoming one must have been inserted, not dropped */
+    ck_assert_str_eq(event->xattrs.pairs[0].value->map.pairs[0].key,
+                     "symlink");
+    ck_assert_str_eq(event->xattrs.pairs[0].value->map.pairs[0].value->string,
+                     "symlink");
+    ck_assert_str_eq(event->xattrs.pairs[0].value->map.pairs[1].key, "statx");
+    ck_assert_int_eq(event->xattrs.pairs[0].value->map.pairs[1].value->uint32,
+                     RBH_STATX_MTIME);
+
+    ck_assert_ptr_nonnull(event->upsert.statx);
+    ck_assert_int_eq(event->upsert.statx->stx_mask, RBH_STATX_MTIME);
+    ck_assert_int_eq(event->upsert.statx->stx_mtime.tv_sec, 4321);
+
+    event = rbh_iter_next(sub_batch->fsevents);
+    ck_assert_ptr_null(event);
+    ck_assert_int_eq(errno, ENODATA);
+
+    free(id);
+    rbh_iter_destroy(sub_batch->fsevents);
+    rbh_mut_iter_destroy(events);
+    rbh_mut_iter_destroy(deduplicator);
+    event_list_source_destroy(fake_source);
+}
+END_TEST
+
 START_TEST(dedup_same_xattr)
 {
     struct rbh_fsevents_metadata fsevents_md;
@@ -1130,6 +1196,7 @@ unit_suite(void)
     tcase_add_test(tests, dedup_upsert_no_statx);
     tcase_add_test(tests, dedup_upsert_statx);
     tcase_add_test(tests, dedup_upsert_statx_symlink);
+    tcase_add_test(tests, dedup_upsert_symlink_statx);
     tcase_add_test(tests, dedup_same_xattr);
     tcase_add_test(tests, dedup_same_xattr_different_values);
     tcase_add_test(tests, dedup_different_xattrs);

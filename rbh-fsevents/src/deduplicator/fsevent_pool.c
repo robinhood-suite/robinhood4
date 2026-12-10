@@ -644,6 +644,30 @@ insert_symlink(struct rbh_fsevent_node *cached_event)
 }
 
 static void
+insert_statx_mask(struct rbh_fsevent_node *cached_event,
+                  const struct rbh_value *mask)
+{
+    const struct rbh_value_map *rbh_fsevents_map;
+    struct rbh_value_pair statx_pair = {
+        .key = "statx",
+        .value = RBH_SSTACK_PUSH(cached_event->copy_data, mask,
+                                 sizeof(*mask)),
+    };
+
+    rbh_fsevents_map = rbh_fsevent_find_fsevents_map(&cached_event->fsevent);
+    if (!rbh_fsevents_map) {
+        /* "rbh-fsevents" may not exist if the first upsert had nothing to
+         * enrich */
+        rbh_fsevents_map = insert_new_fsevents_map(cached_event);
+    }
+
+    // XXX we discard const here
+    value_map_insert_pair(cached_event->copy_data,
+                          (struct rbh_value_map *)rbh_fsevents_map,
+                          &statx_pair);
+}
+
+static void
 dedup_upsert(const struct rbh_fsevent *event,
              struct rbh_fsevent_node *cached_upsert)
 {
@@ -654,7 +678,11 @@ dedup_upsert(const struct rbh_fsevent *event,
             merge_statx((struct rbh_statx *)cached_upsert->fsevent.upsert.statx,
                         event->upsert.statx);
         else
-            cached_upsert->fsevent.upsert.statx = event->upsert.statx;
+            /* copy: the event's statx lives in the source's memory, which is
+             * only valid until the next record is read */
+            cached_upsert->fsevent.upsert.statx =
+                RBH_SSTACK_PUSH(cached_upsert->copy_data, event->upsert.statx,
+                                sizeof(*event->upsert.statx));
     }
 
     rbh_fsevents_map = rbh_fsevent_find_fsevents_map(event);
@@ -668,13 +696,26 @@ dedup_upsert(const struct rbh_fsevent *event,
         const struct rbh_value_pair *xattr = &rbh_fsevents_map->pairs[i];
 
         if (!strcmp(xattr->key, "statx")) {
-            struct rbh_value *mask;
-            mask = (struct rbh_value *)
-            cached_upsert->fsevent.xattrs.pairs[0].value->map.pairs[0].value;
+            const struct rbh_value_pair *cached_statx;
 
-            mask->uint32 |=
-                event->xattrs.pairs[0].value->map.pairs[i].value->uint32;
+            assert(xattr->value->type == RBH_VT_UINT32);
 
+            /* the "statx" mask is an enrich element of the "rbh-fsevents"
+             * map */
+            cached_statx = rbh_fsevent_find_enrich_element(
+                &cached_upsert->fsevent, "statx"
+                );
+
+            if (cached_statx) {
+                struct rbh_value *mask =
+                    (struct rbh_value *)cached_statx->value;
+
+                mask->uint32 |= xattr->value->uint32;
+            } else {
+                /* the cached upsert had nothing to enrich in statx (e.g. a
+                 * symlink-only upsert): add a copy of this mask to it */
+                insert_statx_mask(cached_upsert, xattr->value);
+            }
         } else if (!strcmp(xattr->key, "symlink")) {
             // XXX at most one symlink per inode
             insert_symlink(cached_upsert);
