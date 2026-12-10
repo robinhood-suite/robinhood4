@@ -88,6 +88,15 @@ rbh_iter_array(const void *array, size_t element_size, size_t element_count,
     return &iterator->iter;
 }
 
+bool
+rbh_iter_array_is_empty(const struct rbh_iterator *iterator)
+{
+    const struct array_iterator *array =
+        (const struct array_iterator *)iterator;
+
+    return array->index == array->count;
+}
+
 /*----------------------------------------------------------------------------*
  |                            rbh_mut_iter_array()                            |
  *----------------------------------------------------------------------------*/

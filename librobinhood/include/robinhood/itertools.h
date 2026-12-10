@@ -12,6 +12,7 @@
 #include "robinhood/ring.h"
 #include "robinhood/list.h"
 
+#include <stdbool.h>
 #include <sys/types.h>
 
 /* @file
@@ -51,6 +52,20 @@ rbh_iter_array(const void *array, size_t element_size, size_t element_count,
 struct rbh_mut_iterator *
 rbh_mut_iter_array(void *array, size_t element_size, size_t element_count,
                    void (*free_elem)(void *elem));
+
+/**
+ * Test whether an iterator built by rbh_iter_array() is exhausted
+ *
+ * @param iterator  an iterator created by rbh_iter_array()
+ *
+ * @return          true if \p iterator already yielded all of its elements
+ *
+ * Only valid on iterators created by rbh_iter_array(): an assert checks the
+ * iterator's operations. This query has no side effect: it does not advance
+ * the iterator nor modify errno.
+ */
+bool
+rbh_iter_array_is_empty(const struct rbh_iterator *iterator);
 
 /**
  * Split an iterator into several smaller iterators

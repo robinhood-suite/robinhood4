@@ -71,6 +71,53 @@ START_TEST(ria_free)
 }
 END_TEST
 
+START_TEST(ria_is_empty)
+{
+    const char STRING[] = "abc";
+    struct rbh_iterator *letters;
+
+    letters = rbh_iter_array(STRING, sizeof(*STRING), sizeof(STRING), NULL);
+    ck_assert_ptr_nonnull(letters);
+
+    /* before any read */
+    ck_assert_int_eq(rbh_iter_array_is_empty(letters), false);
+
+    ck_assert_ptr_nonnull(rbh_iter_next(letters));
+    /* after a partial read */
+    ck_assert_int_eq(rbh_iter_array_is_empty(letters), false);
+
+    /* b */
+    ck_assert_ptr_nonnull(rbh_iter_next(letters));
+    /* c */
+    ck_assert_ptr_nonnull(rbh_iter_next(letters));
+    /* \0 */
+    ck_assert_ptr_nonnull(rbh_iter_next(letters));
+    /* after the last element */
+    ck_assert_int_eq(rbh_iter_array_is_empty(letters), true);
+
+    errno = 0;
+    ck_assert_ptr_null(rbh_iter_next(letters));
+    ck_assert_int_eq(errno, ENODATA);
+    /* after ENODATA */
+    ck_assert_int_eq(rbh_iter_array_is_empty(letters), true);
+
+    rbh_iter_destroy(letters);
+}
+END_TEST
+
+START_TEST(ria_is_empty_empty_array)
+{
+    struct rbh_iterator *empty;
+
+    empty = rbh_iter_array(NULL, 1, 0, NULL);
+    ck_assert_ptr_nonnull(empty);
+
+    ck_assert_int_eq(rbh_iter_array_is_empty(empty), true);
+
+    rbh_iter_destroy(empty);
+}
+END_TEST
+
 /*----------------------------------------------------------------------------*
  |                            rbh_iter_chunkify()                             |
  *----------------------------------------------------------------------------*/
@@ -451,6 +498,8 @@ unit_suite(void)
     tests = tcase_create("rbh_iter_array()");
     tcase_add_test(tests, ria_basic);
     tcase_add_test(tests, ria_free);
+    tcase_add_test(tests, ria_is_empty);
+    tcase_add_test(tests, ria_is_empty_empty_array);
 
     suite_add_tcase(suite, tests);
 
