@@ -4,9 +4,13 @@ stages:
     - full
     - sync
 
+.common:
+    tags: [storage-dev]
+    timeout: "3 hours"
+
 variables:
     CI_CCC_PARTITION: "nonreg"
-    CI_CCC_NUM_CORES: "32"
+    CI_CCC_NUM_CORES: "16"
     CI_CCC_TIMELIMIT: "120"
 
 include:

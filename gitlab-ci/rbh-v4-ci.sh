@@ -169,7 +169,7 @@ do
             lustre_setup
             add_to_commands "rbh-sync" "rbh-find" "rbh-fsevents" "rbh-report" \
                             "rbh-info" "retention" "rbh-undelete" "rbh-gc" \
-                            "rbh-policy" "rbh-update-path"
+                            "rbh-policy" "rbh-update-path" "rbh-stats"
             add_to_options "ldiskfs" "lustre" "man" "mfu" "mpi" "s3" "selinux" "acl"
             ;;
         --man)
@@ -218,11 +218,8 @@ do
         --gc)
             add_to_commands "rbh-gc"
             ;;
-        --logs)
-            add_to_commands "rbh-log"
-            ;;
-        --log)
-            add_to_commands "rbh-log"
+        --stats)
+            add_to_commands "rbh-stats"
             ;;
         --policy)
             add_to_commands "rbh-policy"
@@ -253,7 +250,10 @@ do
         --all-commands)
             add_to_commands "rbh-sync" "rbh-find" "rbh-fsevents" "rbh-report" \
                             "rbh-info" "retention" "rbh-undelete" "rbh-gc" \
-                            "rbh-policy" "rbh-update-path"
+                            "rbh-policy" "rbh-update-path" "rbh-stats"
+            ;;
+        --posix)
+            # No need to add any option or commands
             ;;
         *)
             if [ ! -z "$1" ]; then

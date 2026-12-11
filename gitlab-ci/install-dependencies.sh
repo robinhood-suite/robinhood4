@@ -114,6 +114,9 @@ do
             add_mpi_deps
             install_s3_deps
             ;;
+        --acl)
+            echo "No dependency required for ACL"
+            ;;
         --ldiskfs)
             add_ldiskfs_deps
             ;;
