@@ -6,6 +6,8 @@
 
 include_dirs = include_directories('include')
 
+glib_dep = dependency('glib-2.0')
+
 executable(
     'rbh-update-path',
     sources: [
@@ -14,7 +16,7 @@ executable(
         'src/children.c',
         'src/entry.c',
     ],
-    dependencies: [librobinhood_dep],
+    dependencies: [librobinhood_dep, glib_dep],
     include_directories: include_dirs,
     install: true,
 )

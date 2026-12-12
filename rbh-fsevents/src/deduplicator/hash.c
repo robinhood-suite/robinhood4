@@ -6,24 +6,12 @@
  */
 
 #include "hash.h"
-
 #include "lu_fid.h"
-
-static size_t
-dbj2(const char *buf, size_t size)
-{
-    size_t hash = 5381;
-
-    for (size_t i = 0; i < size; i++)
-        hash = ((hash << 5) + hash) + buf[i];
-
-    return hash;
-}
 
 size_t
 hash_id(const struct rbh_id *id)
 {
-    return dbj2(id->data, id->size);
+    return rbh_id_hash(id);
 }
 
 // Taken from robinhood v3's implementation

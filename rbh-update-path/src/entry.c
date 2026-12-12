@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+#include <glib.h>
+
 #include "rbh_update_path.h"
 #include "utils.h"
 
@@ -37,22 +39,44 @@ get_entry_parent(struct rbh_backend *backend, struct rbh_fsentry *entry)
     return parent;
 }
 
+static guint
+parent_id_hash(gconstpointer key)
+{
+    return rbh_id_hash(key);
+}
+
+static gboolean
+parent_id_equals(gconstpointer first, gconstpointer second)
+{
+    return rbh_id_equal(first, second);
+}
+
+/* Paths are only written at the end of a batch: a parent cached as "no
+ * path" may well have one in the next batch, so the cache is emptied
+ * between batches.
+ */
+void
+rbh_update_context_clear(struct rbh_update_context *ctx)
+{
+    g_clear_pointer(&ctx->parents, g_hash_table_destroy);
+}
+
 static const struct rbh_value *
 get_parent_path(struct rbh_backend *backend, struct rbh_fsentry *entry,
                 struct rbh_update_context *ctx)
 {
-    /* If we are updating the first batch (from the mirror), we need to get
-     * the parent of each entry because we are not sure that all entries
-     * have the same parent, unlike in all the next batches.
-     */
-    if (ctx->value_path == NULL ||
-        (ctx->value_path != NULL && ctx->from_mirror)) {
+    const struct rbh_value *path;
+    struct rbh_fsentry *parent;
 
-        if(ctx->parent && ctx->from_mirror)
-            free(ctx->parent);
+    if (ctx->parents == NULL)
+        /* The table owns the parents: it frees them with free(). */
+        ctx->parents = g_hash_table_new_full(parent_id_hash, parent_id_equals,
+                                             NULL, free);
 
-        ctx->parent = get_entry_parent(backend, entry);
-        if (ctx->parent == NULL) {
+    parent = g_hash_table_lookup(ctx->parents, &entry->parent_id);
+    if (parent == NULL) {
+        parent = get_entry_parent(backend, entry);
+        if (parent == NULL) {
             /* Skip this entry if it doesn't have a parent, will be updated
              * later
              */
@@ -66,17 +90,20 @@ get_parent_path(struct rbh_backend *backend, struct rbh_fsentry *entry,
                       "failed to get the parent of '%s'", entry->name);
         }
 
-        ctx->value_path = rbh_fsentry_find_ns_xattr(ctx->parent, "path");
-        /* Skip this entry if it's parent doesn't have a path, will be updated
-         * later
+        /* The key points into "parent": it dies with its value, which the
+         * table frees.
          */
-        if (ctx->value_path == NULL) {
-            errno = ENODATA;
-            return NULL;
-        }
+        g_hash_table_insert(ctx->parents, &parent->id, parent);
     }
 
-    return ctx->value_path;
+    /* NULL: the parent has no path, the entry will be updated later */
+    path = rbh_fsentry_find_ns_xattr(parent, "path");
+    if (path == NULL) {
+        errno = ENODATA;
+        return NULL;
+    }
+
+    return path;
 }
 
 struct rbh_fsevent *

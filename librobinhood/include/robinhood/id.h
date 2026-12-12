@@ -67,6 +67,14 @@ bool
 rbh_id_equal(const struct rbh_id *first, const struct rbh_id *second);
 
 /**
+ * Hash a struct rbh_id
+ *
+ * @return          a hash of the content of \p id
+ */
+size_t
+rbh_id_hash(const struct rbh_id *id);
+
+/**
  * Create a new struct rbh_id
  *
  * @param data      a pointer to \p size bytes of arbitrary data

@@ -102,18 +102,6 @@ generate_fsevent_update_path(struct rbh_fsentry *entry,
     return fsevent;
 }
 
-#define MIN_VALUES_SSTACK_ALLOC (1 << 6)
-
-static __thread struct rbh_sstack *stack =  NULL;
-
-__attribute__((destructor))
-void
-free_stack(void)
-{
-    if (stack)
-        rbh_sstack_destroy(stack);
-}
-
 struct rbh_node_data {
     void *data;
     struct rbh_list_node link;
@@ -124,14 +112,28 @@ add_data_list(struct rbh_list_node *list, void *data)
 {
     struct rbh_node_data *node;
 
-    if (stack == NULL)
-        stack = rbh_sstack_new(MIN_VALUES_SSTACK_ALLOC *
-                               sizeof(struct rbh_node_data *));
-
-    node = RBH_SSTACK_PUSH(stack, NULL, sizeof(*node));
+    node = xmalloc(sizeof(*node));
 
     node->data = data;
     rbh_list_add_tail(list, &node->link);
+}
+
+void *
+get_data_list(struct rbh_list_node *list)
+{
+    struct rbh_node_data *node;
+    void *data;
+
+    if (rbh_list_empty(list))
+        return NULL;
+
+    node = rbh_list_first(list, struct rbh_node_data, link);
+    rbh_list_del(&node->link);
+
+    data = node->data;
+    free(node);
+
+    return data;
 }
 
 static void
@@ -139,8 +141,10 @@ free_data_list(struct rbh_list_node *list)
 {
     struct rbh_node_data *node, *tmp;
 
-    rbh_list_foreach_safe(list, node, tmp, link)
+    rbh_list_foreach_safe(list, node, tmp, link) {
         free(node->data);
+        free(node);
+    }
 
     free(list);
 }
@@ -191,17 +195,6 @@ new_iter_list(struct rbh_iterator *list)
     iter->iterator = FSEVENT_ITERATOR;
     iter->list = list;
     return &iter->iterator;
-}
-
-struct rbh_mut_iterator *
-_rbh_mut_iter_list(struct rbh_list_node *list)
-{
-    struct rbh_iterator *list_iter;
-
-    list_iter = rbh_iter_list(list, offsetof(struct rbh_node_data, link),
-                              free_data_list);
-
-    return (struct rbh_mut_iterator *) new_iter_list(list_iter);
 }
 
 struct rbh_iterator *

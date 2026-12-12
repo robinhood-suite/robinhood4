@@ -25,18 +25,49 @@ get_entry_children(struct rbh_backend *backend, struct rbh_fsentry *entry)
     return get_entries(backend, filter);
 }
 
-static struct rbh_list_node *
-build_fsevents_remove_path(struct rbh_mut_iterator *children,
-                           struct rbh_list_node *batches)
+/* The next batch is made of the children of the first queued directory,
+ * fetched again when its turn comes: keeping them in memory since the
+ * removal of their path would make the memory usage grow with the size
+ * of a whole level of the subtree.
+ */
+struct rbh_mut_iterator *
+get_next_batch(struct rbh_backend *backend, struct rbh_list_node *batches)
 {
-    struct rbh_list_node *fsentries;
+    struct rbh_mut_iterator *children;
+    struct rbh_fsentry *parent;
+
+    parent = get_data_list(batches);
+    if (parent == NULL)
+        return NULL;
+
+    children = get_entry_children(backend, parent);
+    free(parent);
+
+    return children;
+}
+
+/* Remove the paths of the children of "entry" -- they hold the prefix of
+ * before the rename and would never be picked up again otherwise, the
+ * mirror only returns entries without a path -- and queue "entry" so its
+ * children get their new path in a later batch, once its own path has
+ * been written.
+ *
+ * Takes ownership of "entry": it is freed when its children are fetched,
+ * by get_next_batch().
+ */
+int
+remove_children_path(struct rbh_backend *backend, struct rbh_fsentry *entry,
+                     struct rbh_list_node *batches)
+{
     struct rbh_list_node *fsevents;
+    struct rbh_mut_iterator *children;
+    struct rbh_iterator *update_iter;
+    int rc;
+
+    children = get_entry_children(backend, entry);
 
     fsevents = xmalloc(sizeof(*fsevents));
     rbh_list_init(fsevents);
-
-    fsentries = xmalloc(sizeof(*fsentries));
-    rbh_list_init(fsentries);
 
     while (true) {
         struct rbh_fsevent *fsevent;
@@ -52,43 +83,30 @@ build_fsevents_remove_path(struct rbh_mut_iterator *children,
                 error(EXIT_FAILURE, errno, "failed to retrieve child");
         }
 
-        add_data_list(fsentries, child);
         fsevent = generate_fsevent_ns_xattrs(child, NULL);
         add_data_list(fsevents, fsevent);
+
+        /* The fsevent holds a copy of the child's id, parent id and name:
+         * the fsentry is not needed anymore.
+         */
+        free(child);
     }
+
+    rbh_mut_iter_destroy(children);
 
     if (rbh_list_empty(fsevents)) {
         free(fsevents);
-        free(fsentries);
-        return NULL;
+    } else {
+        update_iter = _rbh_iter_list(fsevents);
+        rc = chunkify_update(update_iter, backend);
+        if (rc)
+            return -1;
     }
 
-    if (!rbh_list_empty(fsentries)) {
-        struct rbh_mut_iterator *iter = _rbh_mut_iter_list(fsentries);
-        add_iterator(batches, iter);
-    }
+    /* Queue the entry: its children will be updated once its own path has
+     * been written, at the end of the current batch.
+     */
+    add_data_list(batches, entry);
 
-    return fsevents;
-}
-
-int
-remove_children_path(struct rbh_backend *backend, struct rbh_fsentry *entry,
-                     struct rbh_list_node *batches)
-{
-    struct rbh_mut_iterator *children;
-    struct rbh_iterator *update_iter;
-    struct rbh_list_node *fsevents;
-
-    children = get_entry_children(backend, entry);
-
-    fsevents = build_fsevents_remove_path(children, batches);
-    rbh_mut_iter_destroy(children);
-
-    /* The entry doesn't have children */
-    if (fsevents == NULL)
-        return 0;
-
-    update_iter = _rbh_iter_list(fsevents);
-
-    return chunkify_update(update_iter, backend);
+    return 0;
 }

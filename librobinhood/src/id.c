@@ -56,6 +56,17 @@ rbh_id_equal(const struct rbh_id *first, const struct rbh_id *second)
     return !memcmp(first->data, second->data, first->size);
 }
 
+size_t
+rbh_id_hash(const struct rbh_id *id)
+{
+    size_t hash = 5381;
+
+    for (size_t i = 0; i < id->size; i++)
+        hash = ((hash << 5) + hash) + id->data[i];
+
+    return hash;
+}
+
 static struct rbh_id *
 rbh_id_clone(const struct rbh_id *id)
 {

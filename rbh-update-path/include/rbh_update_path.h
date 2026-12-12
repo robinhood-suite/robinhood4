@@ -5,17 +5,26 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+#include <glib.h>
 #include <robinhood.h>
 
+/* Per-batch cache of the parents' paths: entries of a batch often share
+ * their parent, and paths are only written at the end of a batch, so a
+ * parent without a path stays without one for the whole batch.
+ */
 struct rbh_update_context {
-    struct rbh_fsentry *parent;
-    const struct rbh_value *value_path;
-    bool from_mirror;
+    GHashTable *parents; /* parent ids to parent fsentries */
 };
+
+void
+rbh_update_context_clear(struct rbh_update_context *ctx);
 
 int
 remove_children_path(struct rbh_backend *backend, struct rbh_fsentry *entry,
                      struct rbh_list_node *batches);
+
+struct rbh_mut_iterator *
+get_next_batch(struct rbh_backend *backend, struct rbh_list_node *batches);
 
 struct rbh_fsevent *
 get_entry_path(struct rbh_backend *backend, struct rbh_fsentry *entry,

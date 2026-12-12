@@ -21,6 +21,28 @@ directory path entries instead of rebuilding whole subtrees in order to stay
 fast. rbh-update-path can be run in parallel with rbh-fsevents to ensure the
 mirror paths are brought back to a consistent state after renames.
 
+DATABASE INDEXES
+----------------
+
+For every directory it updates, rbh-update-path looks for its children in the
+``entries`` collection with a filter on ``ns.parent``. No robinhood tool
+creates secondary indexes, so this one has to be created by hand on the
+MongoDB database, with *FSNAME* the name of the filesystem in the SOURCE URI:
+
+.. code:: bash
+
+    mongo FSNAME --eval 'db.entries.createIndex({ "ns.parent": 1 })'
+
+With this index, a children query only reads the entries it returns instead
+of scanning the whole collection, which makes rbh-update-path much faster on
+large trees. It also shifts the work from the filesystem to the database:
+unlike rbh-sync, rbh-update-path never walks the files, but every directory
+it processes costs queries on the database.
+
+Without the index, every children query reads the whole ``entries``
+collection: on a large database, rebuilding all the paths with rbh-sync is
+then faster than running rbh-update-path.
+
 ARGUMENTS
 ---------
 
