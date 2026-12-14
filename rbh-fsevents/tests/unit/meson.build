@@ -32,5 +32,5 @@ foreach t: unit_tests
                        librobinhood_dep
                    ])
 
-    test(t, e, suite: ['rbh-fsevents', 'unit'])
+    test(t, e, suite: ['rbh-fsevents', 'rbh-fsevents-unit', 'unit'])
 endforeach

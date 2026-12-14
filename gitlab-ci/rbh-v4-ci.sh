@@ -4,73 +4,87 @@ set -xe
 
 sudo ./gitlab-ci/rm_mongo.sh && sudo systemctl start mongod
 
-commands=("librobinhood")
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
 
-options=(
-    "-Dacl=disabled"
-    "-Dldiskfs=disabled"
-    "-Dlustre=disabled"
-    "-Dman=disabled"
-    "-Dmfu=disabled"
-    "-Dmpi=disabled"
-    "-Ds3=disabled"
-    "-Dselinux=disabled"
-    "-Dsqlite=disabled"
+# Meson feature options, disabled unless a flag enables them. This mirrors
+# meson_options.txt ('mongo' keeps its meson default).
+declare -A options=(
+    [acl]=disabled
+    [ldiskfs]=disabled
+    [lustre]=disabled
+    [man]=disabled
+    [mfu]=disabled
+    [mpi]=disabled
+    [s3]=disabled
+    [selinux]=disabled
+    [sqlite]=disabled
 )
 
-function add_to_commands
+# Meson test suites to run for each test component, in order. A component
+# that is absent from this table simply runs its own suite. Conventions on
+# sub-suite names:
+#   *-unit     the unit tests, skipped by --no-unit
+#   *-parallel run with '--num-processes 4', one test per MDT (see
+#              rbh-fsevents/tests/lustre/meson.build)
+declare -A suites=(
+    [librobinhood]='librobinhood-unit'
+    [rbh-fsevents]='rbh-fsevents-parallel rbh-fsevents-serial rbh-fsevents-unit'
+)
+
+# Every test component, for --ci and --all-commands.
+all_components=(
+    rbh-sync
+    rbh-find
+    rbh-fsevents
+    rbh-report
+    rbh-info
+    retention
+    rbh-undelete
+    rbh-gc
+    rbh-policy
+    rbh-update-path
+    rbh-stats
+)
+
+# Test components to run, in order; librobinhood's unit tests first.
+components=(librobinhood)
+declare -A seen=([librobinhood]=1)
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+function add_component
 {
-    set +x
-    local found="false"
+    local component
 
-    for command in "$@"; do
-        for i in "${!commands[@]}"; do
-            if [[ ${commands[$i]} == "$command" ]]; then
-                found=true
-                break
-            fi
-        done
-
-        if [ $found == "false" ]; then
-            commands+=("$command")
+    for component in "$@"; do
+        if [ -z "${seen[$component]+x}" ]; then
+            seen[$component]=1
+            components+=("$component")
         fi
     done
-    set -x
 }
 
-function add_to_options
+function enable_option
 {
-    set +x
-    local found="false"
+    local option
 
     for option in "$@"; do
-        for i in "${!options[@]}"; do
-            if [[ ${options[$i]} == *"$option"* ]]; then
-                options[$i]="-D${option}=enabled"
-                break
-            fi
-        done
+        options[$option]=enabled
     done
-    set -x
 }
 
-function is_option_enabled
+function option_enabled
 {
-    set +x
-    local found="false"
-    local option="$1"
-
-    for i in "${!options[@]}"; do
-        if [[ ${options[$i]} == *"${option}=enabled"* ]]; then
-            echo "true"
-            set -x
-            return 0
-        fi
-    done
-
-    echo "false"
-    set -x
+    [ "${options[$1]}" == "enabled" ]
 }
+
+# ---------------------------------------------------------------------------
+# Environment setup
+# ---------------------------------------------------------------------------
 
 function lustre_setup
 {
@@ -101,177 +115,169 @@ function s3_setup
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
+
 function setup_and_compile_meson_builddir
 {
-    set -x
+    local option
+    local meson_opts=()
+
+    for option in "${!options[@]}"; do
+        meson_opts+=("-D$option=${options[$option]}")
+    done
+
     if [ "$libasan" == "true" ]; then
-        meson setup -Db_sanitize=address,undefined -Db_coverage=true ${options[@]} --prefix="/usr" builddir
+        meson setup -Db_sanitize=address,undefined -Db_coverage=true \
+                    "${meson_opts[@]}" --prefix="/usr" builddir
         ninja -C builddir scan-build
     else
-        meson setup ${options[@]} --prefix="/usr" builddir
+        meson setup "${meson_opts[@]}" --prefix="/usr" builddir
     fi
 
     cd builddir
-    meson compile
-    #ninja
 
-    if [ "rpm$rpm_found" == "rpmtrue" ]; then
+    if [ "$no_compile" != "true" ]; then
+        meson compile
+    fi
+
+    if [ "$rpm" == "true" ]; then
         meson compile rpm
     fi
 }
 
-function exec_tests
-{
-    local command="$1"
-    set -x
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
 
-    if [ "$sqlite_found" == "true" ]; then
+# Run one meson test suite under sudo, loading the MPI module when the mpi
+# option is enabled.
+# run_suite <suite> [extra meson-test arguments]
+function run_suite
+{
+    local suite="$1"
+    shift
+    local args=(--no-rebuild "--suite=$suite" "$@")
+
+    if option_enabled mpi; then
+        # '_' is bash -c's dummy $0, the command to run is "$@".
+        sudo -E bash -c 'source /etc/profile.d/modules.sh
+                          module load mpi/openmpi-x86_64
+                          exec "$@"' _ meson test "${args[@]}"
+    else
+        sudo -E meson test "${args[@]}"
+    fi
+}
+
+# Run every suite of a test component, stopping at the first failure.
+# run_tests <component>
+function run_tests
+{
+    local component="$1"
+    local suite
+    local extra
+
+    if option_enabled sqlite; then
         export RBH_TEST_DB=sqlite
     fi
 
-    set +e
-    if [ "$(is_option_enabled "mpi")" == "true" ]; then
-        if [ "$1" == "rbh-fsevents" ]; then
-            set -e
-            sudo -E bash -c 'source /etc/profile.d/modules.sh; module load mpi/openmpi-x86_64; meson test --no-rebuild --suite=rbh-fsevents-parallel --num-processes 4'
-            sudo -E bash -c 'source /etc/profile.d/modules.sh; module load mpi/openmpi-x86_64; meson test --no-rebuild --suite=rbh-fsevents-serial'
-            sudo -E bash -c 'source /etc/profile.d/modules.sh; module load mpi/openmpi-x86_64; meson test --no-rebuild --suite=rbh-fsevents'
-            set +e
-        else
-            sudo -E bash -c 'source /etc/profile.d/modules.sh; module load mpi/openmpi-x86_64; meson test --no-rebuild --suite='"$1"
+    for suite in ${suites[$component]:-$component}; do
+        # --no-unit skips the unit tests of every component
+        if [ "$no_unit" == "true" ] && [[ "$suite" == *-unit ]]; then
+            continue
         fi
-    else
-        if [ "$1" == "rbh-fsevents" ]; then
-            set -e
-            sudo -E meson test --no-rebuild --suite rbh-fsevents-parallel --num-processes 4
-            sudo -E meson test --no-rebuild --suite rbh-fsevents-serial
-            sudo -E meson test --no-rebuild --suite rbh-fsevents
-            set +e
-        else
-            sudo -E meson test --no-rebuild --suite="$1"
+
+        extra=()
+        if [[ "$suite" == *-parallel ]]; then
+            extra+=(--num-processes 4)
         fi
-    fi
-    local rc=$?
-    set -e
 
-    if (( $rc != 0 )); then
-        cat meson-logs/testlog.txt
-    fi
-
-    return $rc
+        if ! run_suite "$suite" "${extra[@]}"; then
+            cat meson-logs/testlog.txt
+            exit 1
+        fi
+    done
 }
 
-while :
-do
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+while [ $# -gt 0 ]; do
     case "$1" in
-        --ci)
-            s3_setup
+        # Features: --<name> enables the matching meson option.
+        --acl)     enable_option acl ;;
+        --ldiskfs)
             lustre_setup
-            add_to_commands "rbh-sync" "rbh-find" "rbh-fsevents" "rbh-report" \
-                            "rbh-info" "retention" "rbh-undelete" "rbh-gc" \
-                            "rbh-policy" "rbh-update-path" "rbh-stats"
-            add_to_options "ldiskfs" "lustre" "man" "mfu" "mpi" "s3" "selinux" "acl"
-            ;;
-        --man)
-            add_to_options "man"
-            ;;
-        --mfu)
-            add_to_options "mfu"
-            ;;
-        --mpi)
-            add_to_options "mpi"
-            ;;
-        --s3)
-            s3_setup
-            add_to_options "s3"
-            ;;
-        --selinux)
-            add_to_options "selinux"
-            ;;
-        --acl)
-            add_to_options "acl"
-            ;;
-        --sqlite)
-            add_to_options "sqlite"
-            ;;
-        --install)
-            install=true
-            ;;
-        --no-test)
-            notest=true
-            ;;
-        --sync)
-            add_to_commands "rbh-sync"
-            ;;
-        --find)
-            add_to_commands "rbh-find"
-            ;;
-        --info)
-            add_to_commands "rbh-info"
-            ;;
-        --retention)
-            add_to_commands "retention"
-            ;;
-        --fsevents)
-            add_to_commands "rbh-fsevents"
-            ;;
-        --gc)
-            add_to_commands "rbh-gc"
-            ;;
-        --stats)
-            add_to_commands "rbh-stats"
-            ;;
-        --policy)
-            add_to_commands "rbh-policy"
-            ;;
-        --report)
-            add_to_commands "rbh-report"
-            ;;
-        --undelete)
-            add_to_commands "rbh-undelete"
-            ;;
-        --update-path)
-            add_to_commands "rbh-update-path"
+            enable_option ldiskfs
             ;;
         --lustre)
             lustre_setup
-            add_to_options "lustre"
+            enable_option lustre
             ;;
-        --ldiskfs)
+        --man)     enable_option man ;;
+        --mfu)     enable_option mfu ;;
+        --mpi)     enable_option mpi ;;
+        --s3)
+            s3_setup
+            enable_option s3
+            ;;
+        --selinux) enable_option selinux ;;
+        --sqlite)  enable_option sqlite ;;
+
+        # Test components: --<name> adds the matching test suite.
+        --sync)        add_component rbh-sync ;;
+        --find)        add_component rbh-find ;;
+        --fsevents)    add_component rbh-fsevents ;;
+        --report)      add_component rbh-report ;;
+        --info)        add_component rbh-info ;;
+        --retention)   add_component retention ;;
+        --gc)          add_component rbh-gc ;;
+        --policy)      add_component rbh-policy ;;
+        --stats)       add_component rbh-stats ;;
+        --undelete)    add_component rbh-undelete ;;
+        --update-path) add_component rbh-update-path ;;
+
+        # Test every component with every option.
+        --ci)
+            s3_setup
             lustre_setup
-            add_to_options "ldiskfs"
-            ;;
-        --libasan)
-            libasan=true
-            ;;
-        --rpm)
-            rpm_found=true
+            enable_option ldiskfs lustre man mfu mpi s3 selinux acl
+            add_component "${all_components[@]}"
             ;;
         --all-commands)
-            add_to_commands "rbh-sync" "rbh-find" "rbh-fsevents" "rbh-report" \
-                            "rbh-info" "retention" "rbh-undelete" "rbh-gc" \
-                            "rbh-policy" "rbh-update-path" "rbh-stats"
+            add_component "${all_components[@]}"
             ;;
+
+        # Modes.
+        --install)    install=true ;;
+        --no-test)    no_test=true ;;
+        --no-unit)    no_unit=true ;;
+        --no-compile) no_compile=true ;;
+        --libasan)    libasan=true ;;
+        --rpm)        rpm=true ;;
         --posix)
-            # No need to add any option or commands
+            # A POSIX-only build simply keeps every feature disabled.
             ;;
         *)
-            if [ ! -z "$1" ]; then
-                echo "invalid command '$1' given, exiting"
-                exit 1
-            fi
-            break
+            echo "invalid command '$1' given, exiting"
+            exit 1
             ;;
     esac
 
     shift
 done
 
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
 setup_and_compile_meson_builddir
 
-if [ "$notest" != "true" ]; then
-    for command in ${commands[@]}; do
-        exec_tests $command
+if [ "$no_test" != "true" ]; then
+    for component in "${components[@]}"; do
+        run_tests "$component"
     done
 fi
 
