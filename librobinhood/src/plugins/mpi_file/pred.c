@@ -44,14 +44,21 @@ mfu_pred_times_rel *
 _mfu_pred_relative(const struct rbh_filter *filter, const mfu_pred_times *now)
 {
     const struct rbh_value *value = &filter->compare.value;
+    bool bound_in_future;
     uint64_t magnitude;
     int cmp;
 
     /* We need to convert the time contained in seconds in the filter into
      * minutes relative to the current time to use mpifileutils's comparison
      * functions (MFU_PRED_AMIN,...).
+     *
+     * A filter's bound can lie in the future (e.g. the upper bound of an
+     * exact-`0` time filter); the relative age is then negative, so clamp
+     * it to keep the unsigned subtraction from wrapping around.
      */
-    magnitude = (now->secs - value->uint64) / TU_MINUTE;
+    bound_in_future = (uint64_t)now->secs < value->uint64;
+    magnitude = bound_in_future ? 0 :
+        (now->secs - value->uint64) / TU_MINUTE;
 
     /* rbh-find check if an entry's time is bigger or smaller than the filter
      * with STRICTLY_GREATER and STRICTLY_LOWER. However, mpifileutils check if
@@ -67,7 +74,12 @@ _mfu_pred_relative(const struct rbh_filter *filter, const mfu_pred_times *now)
         break;
     case RBH_FOP_STRICTLY_LOWER:
         cmp = 1;
-        if (magnitude == 0)
+        /* The only future bound is the upper end of an exact-`0` time
+         * filter, which every entry matches; the range's lower end already
+         * restricts the match to the entries less than one unit old, so
+         * matching only those keeps the intersection unchanged.
+         */
+        if (bound_in_future)
             cmp = 0;
         break;
     case RBH_FOP_EQUAL:

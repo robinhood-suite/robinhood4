@@ -728,6 +728,7 @@ timedelta2filter(enum predicate predicate, enum time_unit unit,
     char operator = *timedelta;
     struct rbh_filter *filter;
     unsigned long delta; /* in seconds */
+    uint64_t unit_secs; /* in seconds */
     time_t now, then;
     int save_errno;
 
@@ -751,7 +752,21 @@ timedelta2filter(enum predicate predicate, enum time_unit unit,
     if (now < 0)
         error_at_line(EXIT_FAILURE, errno, __FILE__, __LINE__, "time");
     then = now - delta;
+    unit_secs = TIME_UNIT2SECONDS[unit];
 
+    /* Follow find(1)/POSIX: an entry's age is counted in whole units, the
+     * remainder being discarded. An entry is "N units old" when:
+     *
+     *     N * unit <= now - time < (N + 1) * unit
+     *
+     * Hence:
+     *     -N  =>  age <  N units          =>  time >  then
+     *      N  =>  N <= age < N + 1 units  =>  then - unit < time <= then
+     *     +N  =>  age >= N + 1 units      =>  time <= then - unit
+     *
+     * Timestamps are integer seconds, so "time <= x" is expressed as
+     * "time < x + 1" to only rely on strict comparison operators.
+     */
     switch (operator) {
     case '-':
         filter = rbh_filter_compare_uint64_new(RBH_FOP_STRICTLY_GREATER, field,
@@ -762,15 +777,14 @@ timedelta2filter(enum predicate predicate, enum time_unit unit,
         break;
     case '+':
         filter = rbh_filter_compare_uint64_new(RBH_FOP_STRICTLY_LOWER, field,
-                                               then);
+                                               then - unit_secs + 1);
         if (filter == NULL)
             error_at_line(EXIT_FAILURE, errno, __FILE__, __LINE__,
                           "rbh_filter_compare_time_new");
         break;
     default:
-        filter = rbh_filter_uint64_range_new(field,
-                                             then - TIME_UNIT2SECONDS[unit],
-                                             then);
+        filter = rbh_filter_uint64_range_new(field, then - unit_secs,
+                                             then + 1);
         if (filter == NULL)
             error_at_line(EXIT_FAILURE, errno, __FILE__, __LINE__,
                           "filter_time_range_new");

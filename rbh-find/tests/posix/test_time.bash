@@ -57,8 +57,9 @@ test_generic_b_c_time()
         difflines "/" "/filetest"
     rbh_find "rbh:$db:$testdb" "$1" 1 | sort |
         difflines
+    # Like find(1), "+0" means at least one whole unit old
     rbh_find "rbh:$db:$testdb" "$1" +0 | sort |
-        difflines "/" "/filetest"
+        difflines
     rbh_find "rbh:$db:$testdb" "$1" +2 | sort |
         difflines
     rbh_find "rbh:$db:$testdb" "$1" -3 | sort |
@@ -74,11 +75,49 @@ test_b_c_time()
     test_generic_b_c_time "-ctime"
 }
 
+test_generic_time_boundaries()
+{
+    local unit=$1
+    local predicate=$2
+    local now=$(date +%s)
+
+    # Same expectations as find(1), which discards the remainder of the age:
+    # fileA is 2.5 units old, it is "2 units old";
+    # fileB is 1.5 units old, it is "1 unit old".
+    touch -d "@$((now - 2 * unit - unit / 2))" fileA
+    touch -d "@$((now - unit - unit / 2))" fileB
+
+    rbh_sync "rbh:posix:." "rbh:$db:$testdb"
+
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" +2 | sort |
+        difflines
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" +1 | sort |
+        difflines "/fileA"
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" +0 | sort |
+        difflines "/fileA" "/fileB"
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" 2 | sort |
+        difflines "/fileA"
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" 1 | sort |
+        difflines "/fileB"
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" -2 | sort |
+        difflines "/fileB"
+    rbh_find "rbh:$db:$testdb" -type f "$predicate" -1 | sort |
+        difflines
+}
+
+test_time_boundaries()
+{
+    test_generic_time_boundaries 60 "-amin"
+    test_generic_time_boundaries 60 "-mmin"
+    test_generic_time_boundaries 86400 "-atime"
+    test_generic_time_boundaries 86400 "-mtime"
+}
+
 ################################################################################
 #                                     MAIN                                     #
 ################################################################################
 
-declare -a tests=(test_a_m_time test_b_c_time)
+declare -a tests=(test_a_m_time test_b_c_time test_time_boundaries)
 
 tmpdir=$(mktemp --directory)
 trap -- "rm -rf '$tmpdir'" EXIT

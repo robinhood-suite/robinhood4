@@ -140,8 +140,9 @@ test_c_time()
 
     rbh_find "rbh:mpi-file:$testdb.mfu" "$predicate" 1 | sort | difflines
 
+    # Like find(1), "+0" means at least one whole unit old
     rbh_find "rbh:mpi-file:$testdb.mfu" "$predicate" +0 | sort |
-        difflines "/" "/file"
+        difflines
 
     rbh_find "rbh:mpi-file:$testdb.mfu" "$predicate" +2 | sort | difflines
 

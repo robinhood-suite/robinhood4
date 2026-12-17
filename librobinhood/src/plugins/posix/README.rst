@@ -72,6 +72,25 @@ of how the time boundaries are computed. There is no apparent reason for this.
 rbh-find uses the same method for all 6 predicates which it borrows from find's
 ``-[acm]time``.
 
+-atime, -btime, -ctime, -mtime (and their -min counterparts)
+------------------------------------------------------------
+
+Like find, rbh-find counts an entry's age in whole units (days, or minutes for
+the ``-[abcm]min`` predicates), discarding any remainder. An entry modified
+36 hours ago is thus "1 day old":
+
+* ``-mtime 1`` matches it;
+* ``-mtime +1`` does not: ``+N`` means "at least N + 1 whole units old";
+* ``-mtime -1`` does not: ``-N`` means "less than N units old".
+
+For instance, ``-mtime +56`` selects entries last modified 57 days ago or more,
+exactly like ``find -mtime +56`` and ``lfs find -mtime +56``.
+
+The reference time is the moment rbh-find builds its query, while entries'
+timestamps are those recorded in the backend at their last synchronization
+(rbh-sync or rbh-fsevents). Results can therefore differ from a find run
+directly on the filesystem for entries modified since that synchronization.
+
 -size
 -----
 
