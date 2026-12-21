@@ -4,6 +4,8 @@
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+import os
+
 import yaml
 import ctypes
 import ctypes.util
@@ -27,7 +29,14 @@ _stop_cb_refs = {}
 backend_override = None
 database_override = None
 
-librbh = ctypes.CDLL("librobinhood.so")
+# Source and mirror URIs, set by config() when the configuration file is
+# loaded; None until then.
+backend = None
+database = None
+
+# errno-aware: bindings that report failures through errno
+# (e.g. rbh_backend_fsentry_from_path) are read with ctypes.get_errno()
+librbh = ctypes.CDLL("librobinhood.so", use_errno=True)
 
 libc = ctypes.CDLL(ctypes.util.find_library('c'))
 libc.free.argtypes = [c_void_p]
@@ -258,11 +267,7 @@ def build_filter(args):
     return librbh.build_filter_from_uri(backend.encode(), argv)
 
 def collect_fs_entries(rbhfilter, policy_obj=None):
-    global database
-    uri_c = c_char_p(database.encode("utf-8"))
-    backend = librbh.rbh_backend_from_uri(uri_c, True)
-    if not backend:
-        raise RuntimeError("Failed to create backend")
+    backend = open_database_backend()
 
     sort = None
     sort_by = None
@@ -297,11 +302,7 @@ def trigger_query_stat(rbh_filter, stat_field):
 
     @return             aggregated value (count or sum)
     """
-    global database
-    uri_c = c_char_p(database.encode("utf-8"))
-    backend = librbh.rbh_backend_from_uri(uri_c, True)
-    if not backend:
-        raise RuntimeError("Failed to create database backend")
+    backend = open_database_backend()
 
     result = ctypes.c_int64()
     rc = librbh.rbh_trigger_query_stat(backend, rbh_filter,
@@ -328,6 +329,104 @@ def rbh_filter_validate(filter1):
 def rbh_filter_free(ptr):
     if ptr:
         libc.free(ptr)
+
+class RbhValueMap(Structure):
+    """struct rbh_value_map (pairs come first, then the count)."""
+    _fields_ = [
+        ("pairs", c_void_p),
+        ("count", ctypes.c_size_t),
+    ]
+
+class RbhFilterProjection(Structure):
+    """struct rbh_filter_projection: fields a backend should fill."""
+    class _Xattrs(Structure):
+        _fields_ = [
+            ("ns", RbhValueMap),
+            ("inode", RbhValueMap),
+        ]
+
+    _fields_ = [
+        ("fsentry_mask", c_uint),
+        ("statx_mask", c_uint),
+        ("xattrs", _Xattrs),
+    ]
+
+# Values of RBH_FP_ALL (robinhood/fsentry.h) and RBH_STATX_ALL
+# (robinhood/statx.h)
+RBH_FP_ALL = 0x007f
+RBH_STATX_ALL = 0x7fe01fff
+
+librbh.rbh_filter_matches_fsentry.restype = c_bool
+librbh.rbh_filter_matches_fsentry.argtypes = [rbh_filter_p, c_void_p]
+
+librbh.rbh_backend_fsentry_from_path.restype = c_void_p
+librbh.rbh_backend_fsentry_from_path.argtypes = [
+    rbh_backend_p,
+    c_char_p,
+    POINTER(RbhFilterProjection),
+]
+
+class FsentryLookupError(RuntimeError):
+    """A backend could not return the fsentry of a path."""
+
+    def __init__(self, errno):
+        self.errno = errno
+        super().__init__("cannot fetch entry from the database: "
+                         f"{os.strerror(errno)} ({errno})")
+
+def open_database_backend():
+    """Open a read-only backend on the database set by config()."""
+    global database
+    if not database:
+        raise RuntimeError("No database configured: the configuration file "
+                           "must call config(database=...)")
+
+    uri_c = c_char_p(database.encode("utf-8"))
+    backend = librbh.rbh_backend_from_uri(uri_c, True)
+    if not backend:
+        raise RuntimeError("Failed to create database backend")
+
+    return backend
+
+def backend_mountpoint(backend):
+    """Return the mountpoint recorded in the backend, if any."""
+    raw = librbh.rbh_backend_get_mountpoint(backend)
+    return raw.decode("utf-8") if raw else None
+
+def fsentry_from_path(backend, path):
+    """
+    Fetch the fsentry of an entry from a backend, using its path.
+
+    The path is relative to the root of the filesystem the backend manages
+    (leading '/' included), as recorded in the database.
+
+    @return  an opaque pointer to a C-allocated fsentry, to be released with
+             free_fsentry()
+    """
+    projection = RbhFilterProjection()
+    projection.fsentry_mask = RBH_FP_ALL
+    projection.statx_mask = RBH_STATX_ALL
+    # Zeroed xattrs maps: a count of 0 means "every xattr"
+
+    ctypes.set_errno(0)
+    fsentry = librbh.rbh_backend_fsentry_from_path(
+        backend, path.encode("utf-8"), ctypes.byref(projection))
+    if not fsentry:
+        raise FsentryLookupError(ctypes.get_errno())
+
+    return fsentry
+
+def filter_matches_fsentry(rbhfilter, fsentry):
+    """Evaluate a pre-built filter against an fsentry, locally."""
+    return bool(librbh.rbh_filter_matches_fsentry(rbhfilter, fsentry))
+
+def free_fsentry(fsentry):
+    if fsentry:
+        libc.free(fsentry)
+
+def free_backend(backend):
+    if backend:
+        librbh.rbh_pe_free_backend(backend)
 
 def set_backend(uri: str):
     global backend

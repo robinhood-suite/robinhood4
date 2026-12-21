@@ -36,3 +36,4 @@ install_data('rbh-policy.py',
 )
 
 subdir('tests')
+subdir('rbh-policy-info')

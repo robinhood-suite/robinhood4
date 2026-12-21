@@ -371,14 +371,19 @@ rbh_get_fresh_fsentry(struct rbh_backend *backend,
     struct rbh_metadata metadata = { 0 };
     struct rbh_backend *backend_branch;
     struct rbh_fsentry *system_fsentry;
+    int save_errno;
 
     backend_branch = rbh_backend_branch(backend, &fsentry->id, NULL);
     if (!backend_branch)
         return NULL;
 
     system_fsentry = rbh_backend_root(backend_branch, &projection, &metadata);
-    if (!system_fsentry)
+    if (!system_fsentry) {
+        save_errno = errno;
+        rbh_backend_destroy(backend_branch);
+        errno = save_errno;
         return NULL;
+    }
 
     rbh_backend_destroy(backend_branch);
 

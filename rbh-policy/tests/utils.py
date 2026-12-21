@@ -106,13 +106,16 @@ class BaseIntegrationTest(unittest.TestCase):
         self.config_file_path = tmp.name
         return tmp.name
 
-    def _run_policy(self, config_path, policy_name):
-        rbh_policy_script = os.path.join(
-            os.path.dirname(os.path.dirname(__file__)),
-            "rbh-policy.py"
-        )
+    def _run_script(self, script, args):
+        """Run a python script of the rbh-policy source tree."""
+        source_dir = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))
         return subprocess.run(
-            [sys.executable, rbh_policy_script, "run", config_path, policy_name],
+            [sys.executable, os.path.join(source_dir, script)] + args,
             capture_output=True,
             text=True,
         )
+
+    def _run_policy(self, config_path, policy_name):
+        return self._run_script("rbh-policy.py",
+                                ["run", config_path, policy_name])

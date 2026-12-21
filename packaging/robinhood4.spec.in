@@ -398,6 +398,7 @@ fi
 %{_bindir}/rbh-stats
 %{_bindir}/rbh-update-path
 %{_bindir}/rbh-policy
+%{_bindir}/rbh-policy-info
 %{python3_sitelib}/rbhpolicy/*
 %if %{with man}
 %{_mandir}/man1/*
