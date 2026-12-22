@@ -88,7 +88,18 @@ rbh_stats()
     "$__rbh_stats" "$@"
 }
 
-__rbh_update_retention="$PWD/../retention/update-retention/rbh-update-retention.py"
+# The retention tools are scripts, not compiled binaries: when the build
+# tree was compiled (a built rbh-sync lives in it), run the scripts from
+# the sources; otherwise run the installed commands (eg the RPM tests run
+# against installed RPMs).
+if [ -x "$PWD/rbh-sync/rbh-sync" ]; then
+    __rbh_update_retention="$PWD/../retention/update-retention/rbh-update-retention.py"
+    __rbh_retention="$PWD/../retention/rbh_retention"
+else
+    __rbh_update_retention=$(which rbh-update-retention)
+    __rbh_retention=$(which rbh-retention)
+fi
+
 __update_retention_PATH+="$PWD/rbh-sync:"
 __update_retention_PATH+="$PWD/rbh-fsevents:"
 __update_retention_PATH+="$PWD/rbh-find:"
@@ -99,11 +110,9 @@ rbh_update_retention()
     PATH="$__update_retention_PATH:$PATH" "$__rbh_update_retention" "$@"
 }
 
-__rbh_retention=$(PATH="$PWD/../retention:$PATH" which rbh_retention)
-
 rbh_retention()
 {
-    PATH="$__retention_PATH:$PATH" "$__rbh_retention" "$@"
+    "$__rbh_retention" "$@"
 }
 
 function version_code()

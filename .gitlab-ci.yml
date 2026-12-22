@@ -2,6 +2,7 @@ stages:
     - review
     - simple
     - full
+    - rpm
     - sync
 
 .common:
@@ -20,6 +21,10 @@ include:
       inputs:
         stream_logs: true
     - local: '/gitlab-ci/ci.yml'
+      rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+    - local: '/gitlab-ci/rpm.yml'
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_PIPELINE_SOURCE == "web"

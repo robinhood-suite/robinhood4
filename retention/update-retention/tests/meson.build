@@ -7,13 +7,10 @@
 python = import('python').find_installation()
 
 tests_src = meson.source_root()/'retention'/'update-retention'/'tests'
-src_root = meson.source_root()/'retention'/'update-retention'
 
 tests = [
   'test_update_retention'
 ]
-
-backend_path_env.prepend('PYTHONPATH', src_root)
 
 foreach t: tests
     e = find_program(t + '.bash')

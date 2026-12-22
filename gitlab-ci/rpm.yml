@@ -1,0 +1,47 @@
+.common_rpm_test:
+    image: "gitlab-ocean8.10"
+    extends: [.common]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+
+
+RPM Generation:
+    stage: rpm
+    extends: [.common_rpm_test]
+    needs: []
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --mpi --mfu --lustre --ldiskfs
+    script:
+        - mkdir rpms
+        - rpm_dir=$(pwd)/rpms
+        - ./gitlab-ci/rbh-v4-ci.sh --no-test --rpm --acl --mpi --mfu --lustre --ldiskfs
+        - find .
+        - cp ./builddir/rpms/RPMS/x86_64/* $rpm_dir
+    artifacts:
+        paths:
+            - rpms/*
+        expire_in: 1 day
+
+RPM Tests:
+    stage: rpm
+    extends: [.common_rpm_test]
+    needs: ["RPM Generation"]
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh --acl --mpi --mfu --lustre --ldiskfs
+    script:
+        - dnf install -y rpms/*.rpm
+        # libmfu (needed by the installed mfu plugin) only lives in the openmpi
+        # libdir, and the test environment overrides LD_LIBRARY_PATH, so make
+        # it visible to the dynamic loader
+        - echo /usr/lib64/openmpi/lib > /etc/ld.so.conf.d/openmpi.conf
+        - ldconfig
+        # rbh-policy's tests load librobinhood and the tools from the build
+        # directory, so they cannot run against the RPM-installed ones
+        - ./gitlab-ci/rbh-v4-ci.sh --acl --mpi --mfu --lustre --ldiskfs --sync --find --fsevents --report --info --stats --retention --gc --undelete --update-path --no-unit --no-compile

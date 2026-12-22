@@ -102,44 +102,18 @@ tests_library_path_correctly_set()
     fi
 }
 
-tests_mongo_backend_detection()
+# Paths of the libraries tests_mongo_backend_detection relocates, for its
+# teardown to restore them on any exit path.
+mongo_plugin_dir=
+mongo_non_standard_path=
+
+tests_mongo_backend_detection_teardown()
 {
-    local backend_path="$(find "$MESON_BUILDDIR" -name librbh-mongo.so |
-        xargs dirname)"
-    local non_standard_path="$PWD/non_standard"
-    local TEMP=$LD_LIBRARY_PATH
-
-    mkdir -p $non_standard_path
-
-    test -f /usr/lib/librbh-mongo.so &&
-        mv /usr/lib/librbh-mongo.so /tmp/librbh-mongo.so.lib
-    test -f /usr/lib/librbh-mongo.so.1 &&
-        mv /usr/lib/librbh-mongo.so.1 /tmp/librbh-mongo.so.1.lib
-    test -f /usr/lib64/librbh-mongo.so &&
-        mv /usr/lib64/librbh-mongo.so /tmp/librbh-mongo.so.lib64
-    test -f /usr/lib64/librbh-mongo.so.1 &&
-        mv /usr/lib64/librbh-mongo.so.1 /tmp/librbh-mongo.so.1.lib64
-
-    mv $backend_path/* $non_standard_path
-
-    unset LD_LIBRARY_PATH
-    local output=$(rbh_info mongo 2>&1)
-
-    if echo "$output" | grep -q "Failed to import plugin 'mongo'"; then
-        echo "Mongo backend correctly not imported as expected"
-    else
-        error "Mongo backend was unexpectedly detected in default paths"
-    fi
-
-    export LD_LIBRARY_PATH=$non_standard_path
-    output=$(rbh_info mongo 2>&1)
-    mv $non_standard_path/* $backend_path
-
-    if echo "$output" | grep -q "Capabilities of mongo"; then
-        echo "Mongo backend imported successfully from non-standard path"
-    else
-        error "Mongo backend import failed from non-standard path: $output"
-        rm -rf $non_standard_path
+    # Restore the build tree's mongo plugin, and the installed ones the
+    # subtest hid to check that they are not found in the default paths.
+    if [ -d "$mongo_non_standard_path" ]; then
+        mv "$mongo_non_standard_path"/* "$mongo_plugin_dir"
+        rmdir "$mongo_non_standard_path"
     fi
 
     test -f /tmp/librbh-mongo.so.lib &&
@@ -150,8 +124,55 @@ tests_mongo_backend_detection()
         mv /tmp/librbh-mongo.so.lib64 /usr/lib64/librbh-mongo.so
     test -f /tmp/librbh-mongo.so.1.lib64 &&
         mv /tmp/librbh-mongo.so.1.lib64 /usr/lib64/librbh-mongo.so.1
+}
 
-    export LD_LIBRARY_PATH=$TEMP
+tests_mongo_backend_detection()
+{
+    local mongo_plugin="$(find "$MESON_BUILDDIR" -name librbh-mongo.so |
+        head -n 1)"
+
+    # With an unbuilt build tree (eg when the tests run against installed
+    # RPMs), the only librbh-mongo.so to be found is a dangling symlink:
+    # there is no built plugin to relocate and detect.
+    if [ ! -e "$mongo_plugin" ]; then
+        skip "no built mongo plugin to relocate"
+    fi
+
+    mongo_plugin_dir="$(dirname "$mongo_plugin")"
+    mongo_non_standard_path="$PWD/non_standard"
+
+    mkdir -p $mongo_non_standard_path
+
+    test -f /usr/lib/librbh-mongo.so &&
+        mv /usr/lib/librbh-mongo.so /tmp/librbh-mongo.so.lib
+    test -f /usr/lib/librbh-mongo.so.1 &&
+        mv /usr/lib/librbh-mongo.so.1 /tmp/librbh-mongo.so.1.lib
+    test -f /usr/lib64/librbh-mongo.so &&
+        mv /usr/lib64/librbh-mongo.so /tmp/librbh-mongo.so.lib64
+    test -f /usr/lib64/librbh-mongo.so.1 &&
+        mv /usr/lib64/librbh-mongo.so.1 /tmp/librbh-mongo.so.1.lib64
+
+    mv $mongo_plugin_dir/* $mongo_non_standard_path
+
+    local output
+
+    unset LD_LIBRARY_PATH
+    output=$(rbh_info mongo 2>&1 || true)
+
+    if echo "$output" | grep -q "Failed to import plugin 'mongo'"; then
+        echo "Mongo backend correctly not imported as expected"
+    else
+        error "Mongo backend was unexpectedly detected in default paths"
+    fi
+
+    export LD_LIBRARY_PATH=$mongo_non_standard_path
+    output=$(rbh_info mongo 2>&1 || true)
+
+    if echo "$output" | grep -q "Capabilities of mongo"; then
+        echo "Mongo backend imported successfully from non-standard path"
+    else
+        error "Mongo backend import failed from non-standard path: $output"
+    fi
 }
 
 ################################################################################
@@ -168,5 +189,7 @@ declare -a tests=(tests_backend_installed_list tests_mongo_capabilities
 tmpdir=$(mktemp --directory)
 trap -- "rm -rf '$tmpdir'" EXIT
 cd "$tmpdir"
+
+sub_teardown=tests_mongo_backend_detection_teardown
 
 run_tests ${tests[@]}
