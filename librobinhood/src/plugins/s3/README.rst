@@ -39,6 +39,11 @@ The following parameters can be specified in the configuration file under the
  * ``region``  : The AWS region code (optional)
  * ``crt_path``: Path to the SSL certificate file for HTTPS connections
                  (optional)
+ * ``connect_timeout_ms``: The timeout in milliseconds to connect to the S3
+                 server, as a quoted string (optional)
+ * ``user_metadata``: Set to the quoted string ``"false"`` to skip the
+                 per-object request that retrieves the user metadata during
+                 a sync (optional)
 
 .. code:: yaml
 
@@ -48,6 +53,8 @@ The following parameters can be specified in the configuration file under the
         password: minioadmin
         region: us-east-1
         crt_path: /path/to/certificate.crt
+        connect_timeout_ms: "10000"
+        user_metadata: "true"
 
 URI Format
 ----------

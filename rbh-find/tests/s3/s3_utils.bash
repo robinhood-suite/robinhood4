@@ -6,13 +6,10 @@
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+# Configure mc through the environment rather than 'mc alias set', so that
+# parallel test scripts do not write to a shared configuration file.
 minio_setup()
 {
     export MC_INSECURE=1
-    yes | mc alias set local https://127.0.0.1:9000 minioadmin minioadmin
-}
-
-minio_teardown()
-{
-    mc rb --force --dangerous local
+    export MC_HOST_local="https://minioadmin:minioadmin@127.0.0.1:9000"
 }

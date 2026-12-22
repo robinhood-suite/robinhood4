@@ -16,23 +16,21 @@ test_dir=$(dirname $(readlink -e $0))
 
 test_delete()
 {
-    mc mb local/bucket
+    mc mb --ignore-existing local/$bucket
     touch to_delete
     touch do_not_delete
 
-    mc cp to_delete local/bucket
-    mc cp do_not_delete local/bucket
+    mc cp to_delete do_not_delete local/$bucket/
 
-    rbh_sync "rbh:s3:" "rbh:$db:$testdb"
+    rbh_sync "rbh:s3:#$bucket" "rbh:$db:$testdb"
     rbh_find "rbh:$db:$testdb" -name to_delete -delete
 
-    local output=$(mc find local/bucket --name do_not_delete | wc -l)
-    if [[ $output -ne 1 ]]; then
+    local output=$(mc ls local/$bucket)
+    if ! grep -qw do_not_delete <<< "$output"; then
         error "Object 'do_not_delete' should not have been deleted"
     fi
 
-    output=$(mc find local/bucket --name to_delete | wc -l)
-    if [[ $output -ne 0 ]]; then
+    if grep -qw to_delete <<< "$output"; then
         error "Object 'to_delete' should have been deleted"
     fi
 }
@@ -42,6 +40,13 @@ test_delete()
 ################################################################################
 
 mongo_only_test
+
+bucket=test-actions-bucket
+
+minio_teardown()
+{
+    mc rb --force --dangerous local/$bucket 2>/dev/null
+}
 
 declare -a tests=(test_delete)
 

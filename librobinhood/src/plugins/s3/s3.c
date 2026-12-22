@@ -26,6 +26,8 @@
 #include "s3_internals.h"
 #include "s3_wrapper.h"
 
+#define S3_CONNECT_TIMEOUT_DEFAULT_MS 10000
+
 /*----------------------------------------------------------------------------*
  |                                s3_iterator                                 |
  *----------------------------------------------------------------------------*/
@@ -39,7 +41,8 @@ s3_iter_destroy(void *iterator)
         rbh_sstack_destroy(s3_iter->values);
 
     if (s3_iter->obj_data.length > 0)
-        s3_delete_list(s3_iter->obj_data.length, s3_iter->obj_data.list);
+        s3_delete_object_list(s3_iter->obj_data.length,
+                              s3_iter->obj_data.list);
 
     if (s3_iter->bkt_data.length > 0)
         s3_delete_list(s3_iter->bkt_data.length, s3_iter->bkt_data.list);
@@ -528,11 +531,14 @@ s3_get_connection_param_from_find(const struct rbh_value *value,
 int
 rbh_s3_plugin_init(struct rbh_backend_plugin_init_arg *arg)
 {
+    long connect_timeout_ms = S3_CONNECT_TIMEOUT_DEFAULT_MS;
+    bool fetch_user_metadata = true;
     const char *crt_path = NULL;
     const char *password = NULL;
     const char *address = NULL;
     const char *region = NULL;
     const char *user = NULL;
+    const char *config_var;
     int rc;
 
     if (arg->is_uri) {
@@ -547,8 +553,19 @@ rbh_s3_plugin_init(struct rbh_backend_plugin_init_arg *arg)
                                           &password, &crt_path, &region);
     }
 
+    config_var = get_config_var("s3/user_metadata");
+    if (config_var != NULL && strcmp(config_var, "false") == 0)
+        fetch_user_metadata = false;
 
-    s3_init_api(address, user, password, crt_path, region);
+    config_var = get_config_var("s3/connect_timeout_ms");
+    if (config_var != NULL) {
+        connect_timeout_ms = strtol(config_var, NULL, 10);
+        if (connect_timeout_ms <= 0)
+            connect_timeout_ms = S3_CONNECT_TIMEOUT_DEFAULT_MS;
+    }
+
+    s3_init_api(address, user, password, crt_path, region,
+                fetch_user_metadata, connect_timeout_ms);
 
     return 0;
 }

@@ -16,17 +16,25 @@
 #include <robinhood/backend.h>
 #include <robinhood/action.h>
 
+struct s3_object;
+
 struct item_data {
     size_t length;
     int64_t current_id;
     char **list;
 };
 
+struct obj_data {
+    size_t length;
+    int64_t current_id;
+    struct s3_object *list;
+};
+
 struct s3_iterator {
     struct rbh_mut_iterator iterator;
     struct rbh_sstack *values;
     struct item_data bkt_data;
-    struct item_data obj_data;
+    struct obj_data obj_data;
 };
 
 int
@@ -36,7 +44,7 @@ int
 rbh_s3_backend_load_extensions(const struct rbh_backend_plugin *self,
                                void *backend, const char *type);
 
-char *
+struct s3_object *
 get_next_object(struct s3_iterator *s3_iter);
 
 void *

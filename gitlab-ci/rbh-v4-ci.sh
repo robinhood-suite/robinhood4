@@ -133,7 +133,8 @@ function setup_and_compile_meson_builddir
                     "${meson_opts[@]}" --prefix="/usr" builddir
         ninja -C builddir scan-build
     else
-        meson setup "${meson_opts[@]}" --prefix="/usr" builddir
+        meson setup -Dbuildtype=debugoptimized "${meson_opts[@]}" \
+                    --prefix="/usr" builddir
     fi
 
     cd builddir

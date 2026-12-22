@@ -279,11 +279,19 @@ setup()
     mkdir "$testdir"
     cd "$testdir"
 
-    # Create test database's name
+    # Create test database's name. Suites that set 'shared_testdb' before
+    # calling run_tests share one database, so a fixture only needs to be
+    # synced once for all their sub-tests.
+    local db_name=$SUITE-$test
+
+    if [[ "$shared_testdb" == true ]]; then
+        db_name=$SUITE
+    fi
+
     if [[ $db == sqlite ]]; then
-        testdb=/tmp/$SUITE-$test.db
+        testdb=/tmp/$db_name.db
     else
-        testdb=$SUITE-$test
+        testdb=$db_name
     fi
 
     # Load MPI
@@ -327,10 +335,12 @@ teardown()
 
     eval "$sub_teardown"
 
-    local output=$(do_db drop "$testdb" 2>&1)
-    if (( $? != 0 )); then
-        echo "Failed to drop '$testdb':"
-        echo "$output"
+    if [[ "$shared_testdb" != true ]]; then
+        local output=$(do_db drop "$testdb" 2>&1)
+        if (( $? != 0 )); then
+            echo "Failed to drop '$testdb':"
+            echo "$output"
+        fi
     fi
 
     if [ "$(type -t $test_teardown)" == "function" ]; then

@@ -31,17 +31,25 @@
 
 struct metadata {
     Aws::Map<Aws::String, Aws::String> user_meta;
+    Aws::Map<Aws::String, Aws::String>::const_iterator user_meta_it;
     size_t user_meta_size;
-    time_t mtime;
-    size_t size;
+};
+
+bool s3_user_metadata_enabled = true;
+bool s3_api_initialized = false;
+
+struct option_string {
+    bool set;
+    std::string value;
 };
 
 struct conn_param {
-    const char *address;
-    const char *crt_path;
-    const char *password;
-    const char *user;
-    const char *region;
+    struct option_string address;
+    struct option_string crt_path;
+    struct option_string password;
+    struct option_string user;
+    struct option_string region;
+    long connect_timeout_ms;
 };
 
 std::unique_ptr<conn_param> s3_conn_param_ptr = nullptr;
@@ -51,84 +59,138 @@ std::unique_ptr<map_entry> entry_ptr = nullptr;
 std::shared_ptr<Aws::SDKOptions> options_ptr =
     std::make_shared<Aws::SDKOptions>();
 
+static void
+s3_set_conn_param(struct option_string *param, const char *value)
+{
+    param->set = value != nullptr;
+    if (value != nullptr)
+        param->value = value;
+}
+
+static bool
+s3_ensure_client()
+{
+    const struct conn_param *params = s3_conn_param_ptr.get();
+    const char *password;
+    const char *user;
+
+    if (s3_client_ptr != nullptr)
+        return true;
+
+    if (params == nullptr)
+        return false;
+
+    if (!s3_api_initialized) {
+        Aws::InitAPI(*options_ptr);
+        s3_api_initialized = true;
+    }
+
+    Aws::S3::S3ClientConfiguration config;
+
+    if (params->address.set)
+        config.endpointOverride = params->address.value.c_str();
+
+    if (params->region.set)
+        config.region = params->region.value.c_str();
+
+    if (!params->crt_path.set) {
+        config.scheme = Aws::Http::Scheme::HTTP;
+    } else {
+        config.scheme = Aws::Http::Scheme::HTTPS;
+        config.caFile = params->crt_path.value.c_str();
+        config.verifySSL = true;
+    }
+    config.connectTimeoutMs = params->connect_timeout_ms;
+    config.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>(
+                           "LimitedRetry", 1);
+
+    user = params->user.set ? params->user.value.c_str() : "";
+    password = params->password.set ? params->password.value.c_str() : "";
+    Aws::Auth::AWSCredentials credentials(user, password);
+    s3_client_ptr = std::unique_ptr<S3CLIENT>(new S3CLIENT(credentials,
+                                              config, SIGNING_POLICY::Never,
+                                              false));
+    return true;
+}
+
 /*----------------------------------------------------------------------------*
  |                                      API                                   |
  *----------------------------------------------------------------------------*/
 
 void
 s3_init_api(const char *address, const char *username, const char *password,
-            const char *crt_path, const char *region)
+            const char *crt_path, const char *region, bool fetch_user_metadata,
+            long connect_timeout_ms)
 {
-    Aws::InitAPI(*options_ptr);
-    Aws::S3::S3ClientConfiguration config;
+    /**
+     * Creating the AWS SDK client is expensive and many commands on a
+     * database synced from S3 never issue a request, so only record the
+     * connection parameters here; the client itself is created on the first
+     * request by s3_ensure_client().
+     */
+    s3_client_ptr.reset();
 
-    if (address != nullptr)
-        config.endpointOverride = address;
-
-    if (region != nullptr)
-        config.region = region;
-
-    if (crt_path == nullptr) {
-        config.scheme = Aws::Http::Scheme::HTTP;
-    } else {
-        config.scheme = Aws::Http::Scheme::HTTPS;
-        config.caFile = crt_path;
-        config.verifySSL = true;
-    }
-    config.connectTimeoutMs = 10000;
-    config.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>(
-                           "LimitedRetry", 1);
-    Aws::Auth::AWSCredentials credentials(username, password);
-    s3_client_ptr = std::unique_ptr<S3CLIENT>(new S3CLIENT(credentials,
-                                              config, SIGNING_POLICY::Never,
-                                              false));
-    s3_metadata_ptr = std::unique_ptr<metadata>(new metadata());
     s3_conn_param_ptr = std::unique_ptr<conn_param>(new conn_param());
+    s3_set_conn_param(&s3_conn_param_ptr->address, address);
+    s3_set_conn_param(&s3_conn_param_ptr->crt_path, crt_path);
+    s3_set_conn_param(&s3_conn_param_ptr->password, password);
+    s3_set_conn_param(&s3_conn_param_ptr->user, username);
+    s3_set_conn_param(&s3_conn_param_ptr->region, region);
+    s3_conn_param_ptr->connect_timeout_ms = connect_timeout_ms;
 
-    s3_conn_param_ptr->address = address;
-    s3_conn_param_ptr->crt_path = crt_path;
-    s3_conn_param_ptr->password = password;
-    s3_conn_param_ptr->user = username;
-    s3_conn_param_ptr->region = region;
+    s3_metadata_ptr = std::unique_ptr<metadata>(new metadata());
+    s3_user_metadata_enabled = fetch_user_metadata;
 }
 
 const char *
 s3_get_address()
 {
-    return s3_conn_param_ptr->address;
+    if (s3_conn_param_ptr == nullptr || !s3_conn_param_ptr->address.set)
+        return nullptr;
+    return s3_conn_param_ptr->address.value.c_str();
 }
 
 const char *
 s3_get_crt_path()
 {
-    return s3_conn_param_ptr->crt_path;
+    if (s3_conn_param_ptr == nullptr || !s3_conn_param_ptr->crt_path.set)
+        return nullptr;
+    return s3_conn_param_ptr->crt_path.value.c_str();
 }
 
 const char *
 s3_get_password()
 {
-    return s3_conn_param_ptr->password;
+    if (s3_conn_param_ptr == nullptr || !s3_conn_param_ptr->password.set)
+        return nullptr;
+    return s3_conn_param_ptr->password.value.c_str();
 }
 
 const char *
 s3_get_user()
 {
-    return s3_conn_param_ptr->user;
+    if (s3_conn_param_ptr == nullptr || !s3_conn_param_ptr->user.set)
+        return nullptr;
+    return s3_conn_param_ptr->user.value.c_str();
 }
 
 const char *
 s3_get_region()
 {
-    return s3_conn_param_ptr->region;
+    if (s3_conn_param_ptr == nullptr || !s3_conn_param_ptr->region.set)
+        return nullptr;
+    return s3_conn_param_ptr->region.value.c_str();
 }
 
 void
 s3_destroy_api()
 {
-    s3_client_ptr.reset();
-    s3_metadata_ptr.reset();
-    s3_conn_param_ptr.reset();
-    entry_ptr.reset();
+    /**
+     * The globals above are static objects: their destructors run on their
+     * own at exit, and this function can be called from the attribute
+     * destructors of the rbh commands after that has already happened.
+     * Resetting them from here would be a use-after-free.
+     */
 
     /**
      * The attribute destructor in rbh-sync causes this function to segfault
@@ -147,6 +209,12 @@ s3_get_bucket_list(size_t *number_of_buckets, char ***buckets_list)
     Aws::Vector<Aws::S3::Model::Bucket> bucket_list;
     char **bucket_name_list;
     size_t num_bucket;
+
+    if (!s3_ensure_client()) {
+        *number_of_buckets = -1;
+        *buckets_list = NULL;
+        return;
+    }
 
     auto outcome = s3_client_ptr->ListBuckets();
     if (outcome.IsSuccess()) {
@@ -174,6 +242,9 @@ bool s3_check_bucket(const char *bucket_name) {
     Aws::S3::Model::HeadBucketRequest request;
     request.WithBucket(bucket_name);
 
+    if (!s3_ensure_client())
+        return false;
+
     auto outcome = s3_client_ptr->HeadBucket(request);
     return outcome.IsSuccess();
 }
@@ -184,12 +255,18 @@ bool s3_check_bucket(const char *bucket_name) {
 
 void
 s3_get_object_list(const char *bucket_name, size_t *object_list_length,
-                   char ***list_objects)
+                   struct s3_object **list_objects)
 {
     Aws::S3::Model::ListObjectsV2Request request;
-    Aws::Vector<Aws::String> objects_vector;
+    Aws::Vector<s3_object> objects_vector;
     Aws::String continuationToken;
-    char **results;
+    s3_object *results;
+
+    if (!s3_ensure_client()) {
+        *object_list_length = 0;
+        *list_objects = NULL;
+        return;
+    }
 
     request.WithBucket(bucket_name);
 
@@ -201,7 +278,16 @@ s3_get_object_list(const char *bucket_name, size_t *object_list_length,
 
         if (outcome.IsSuccess()) {
             for (const auto& object : outcome.GetResult().GetContents()) {
-                objects_vector.push_back(object.GetKey());
+                s3_object entry;
+
+                entry.key = new char[object.GetKey().length() + 1];
+                std::strcpy(entry.key, object.GetKey().c_str());
+                entry.size = object.GetSize();
+                entry.mtime = std::chrono::duration_cast<
+                    std::chrono::seconds>(std::chrono::milliseconds(
+                        object.GetLastModified().Millis())).count();
+
+                objects_vector.push_back(entry);
             }
 
             continuationToken = outcome.GetResult().GetNextContinuationToken();
@@ -216,11 +302,9 @@ s3_get_object_list(const char *bucket_name, size_t *object_list_length,
         return;
     }
 
-    results = new char*[*object_list_length];
-    for (size_t i = 0; i < *object_list_length; i++) {
-        results[i] = new char[objects_vector[i].length() + 1];
-        std::strcpy(results[i], objects_vector[i].c_str());
-    }
+    results = new s3_object[*object_list_length];
+    for (size_t i = 0; i < *object_list_length; i++)
+        results[i] = objects_vector[i];
     *list_objects = results;
 }
 
@@ -228,6 +312,9 @@ int
 s3_delete_object(const char *bucket_name, const char *object_name)
 {
     Aws::S3::Model::DeleteObjectRequest request;
+
+    if (!s3_ensure_client())
+        return -1;
 
     request.WithKey(object_name).WithBucket(bucket_name);
 
@@ -246,47 +333,32 @@ s3_delete_object(const char *bucket_name, const char *object_name)
  *----------------------------------------------------------------------------*/
 
 bool
-s3_create_metadata(const char *bucket_name,
-                   const char *object_name)
+s3_fetch_user_metadata(const char *bucket_name,
+                       const char *object_name)
 {
+    if (!s3_user_metadata_enabled) {
+        s3_metadata_ptr->user_meta.clear();
+        s3_metadata_ptr->user_meta_it = s3_metadata_ptr->user_meta.begin();
+        s3_metadata_ptr->user_meta_size = 0;
+        return true;
+    }
+
+    if (!s3_ensure_client())
+        return false;
+
     Aws::S3::Model::HeadObjectRequest request;
     request.SetBucket(bucket_name);
     request.SetKey(object_name);
 
     auto outcome = s3_client_ptr->HeadObject(request);
     if (outcome.IsSuccess()) {
-        Aws::Map<Aws::String, Aws::String> custom_meta;
-        std::chrono::seconds mtime_s;
-        long long mtime_ms;
-        size_t size;
-
-        auto results = outcome.GetResultWithOwnership();
-        size = results.GetContentLength();
-        mtime_ms = results.GetLastModified().Millis();
-        mtime_s = std::chrono::duration_cast<std::chrono::seconds>(
-                  std::chrono::milliseconds(mtime_ms));
-
-        custom_meta = results.GetMetadata();
-
-        s3_metadata_ptr->user_meta_size = custom_meta.size();
-        s3_metadata_ptr->user_meta = custom_meta;
-        s3_metadata_ptr->mtime = mtime_s.count();
-        s3_metadata_ptr->size = size;
+        s3_metadata_ptr->user_meta =
+            outcome.GetResultWithOwnership().GetMetadata();
+        s3_metadata_ptr->user_meta_it = s3_metadata_ptr->user_meta.begin();
+        s3_metadata_ptr->user_meta_size = s3_metadata_ptr->user_meta.size();
     }
 
-    return !outcome.IsSuccess();
-}
-
-time_t
-s3_get_mtime()
-{
-    return s3_metadata_ptr->mtime;
-}
-
-size_t
-s3_get_size()
-{
-    return s3_metadata_ptr->size;
+    return outcome.IsSuccess();
 }
 
 size_t
@@ -298,17 +370,14 @@ s3_get_custom_size()
 struct map_entry*
 s3_get_user_metadata_entry()
 {
-    static auto mapIterator = s3_metadata_ptr->user_meta.begin();
-
-    if (mapIterator == s3_metadata_ptr->user_meta.end()) {
+    if (s3_metadata_ptr->user_meta_it == s3_metadata_ptr->user_meta.end())
         return NULL;
-    } else {
-        entry_ptr = std::unique_ptr<map_entry>(new struct map_entry);
-        entry_ptr->key = mapIterator->first.c_str();
-        entry_ptr->value = mapIterator->second.c_str();
-    }
 
-    ++mapIterator;
+    entry_ptr = std::unique_ptr<map_entry>(new struct map_entry);
+    entry_ptr->key = s3_metadata_ptr->user_meta_it->first.c_str();
+    entry_ptr->value = s3_metadata_ptr->user_meta_it->second.c_str();
+
+    ++s3_metadata_ptr->user_meta_it;
     return entry_ptr.get();
 }
 
@@ -323,6 +392,18 @@ s3_delete_list(size_t list_length, char **list)
         for (size_t i = 0; i < list_length; i++) {
             if (list[i] != NULL)
                 delete[] list[i];
+        }
+        delete[] list;
+    }
+}
+
+void
+s3_delete_object_list(size_t list_length, struct s3_object *list)
+{
+    if (list != NULL) {
+        for (size_t i = 0; i < list_length; i++) {
+            if (list[i].key != NULL)
+                delete[] list[i].key;
         }
         delete[] list;
     }

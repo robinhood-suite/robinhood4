@@ -19,19 +19,6 @@ mongo()
     "$__mongo" --quiet "$@"
 }
 
-function version_code()
-{
-    eval set -- $(echo $1 | tr "[:punct:]" " ")
-
-    echo -n "$(( (${1:-0} << 16) | (${2:-0} << 8) | ${3:-0} ))"
-}
-
-function mongo_version()
-{
-    local version="$(mongod --version | head -n 1 | cut -d' ' -f3)"
-    version_code "${version:1}"
-}
-
 args_to_filter()
 {
     old_IFS=$IFS
@@ -49,11 +36,8 @@ count_documents()
     shift
     local filter="$(args_to_filter "$@")"
 
-    if (( $(mongo_version) < $(version_code 5.0.0) )); then
-        mongo $db --eval "db.entries.count({ $filter })"
-    else
-        mongo $db --eval "db.entries.countDocuments({ $filter })"
-    fi
+    mongo "$db" --eval "(typeof db.entries.countDocuments == 'function' \
+? db.entries.countDocuments({ $filter }) : db.entries.count({ $filter }))"
 }
 
 get_attribute()
@@ -101,11 +85,8 @@ count_stats()
     shift
     local filter="$(args_to_filter "$@")"
 
-    if (( $(mongo_version) < $(version_code 5.0.0) )); then
-        mongo $db --eval "db.stat.count({ $filter })"
-    else
-        mongo $db --eval "db.stat.countDocuments({ $filter })"
-    fi
+    mongo "$db" --eval "(typeof db.stat.countDocuments == 'function' \
+? db.stat.countDocuments({ $filter }) : db.stat.count({ $filter }))"
 }
 
 remove_attribute()

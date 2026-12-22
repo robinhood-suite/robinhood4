@@ -4,15 +4,19 @@ set -e
 
 cd /dev/shm/
 
-wget https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mcli-20250813083541.0.0-1.x86_64.rpm -O mcli.rpm
-sudo dnf install -y mcli.rpm
+# Skip the download when the RPM is already installed, the machine may have
+# kept it from a previous run.
+install_if_missing()
+{
+    if ! rpm -q "$1" >/dev/null 2>&1; then
+        wget "$2" -O "$3"
+        sudo dnf install -y "$3"
+    fi
+}
 
-wget https://github.com/minio/minio/releases/download/RELEASE.2025-09-07T16-13-09Z/minio-20250907161309.0.0-1.x86_64.rpm -O minio.rpm
-#wget https://dl.min.io/server/minio/release/linux-amd64/minio.rpm -O minio.rpm
-sudo dnf install -y minio.rpm
-
-wget https://github.com/minio/certgen/releases/download/v1.3.0/certgen_1.3.0_linux_amd64.rpm -O certgen.rpm
-sudo dnf install -y certgen.rpm
+install_if_missing mcli https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mcli-20250813083541.0.0-1.x86_64.rpm mcli.rpm
+install_if_missing minio https://github.com/minio/minio/releases/download/RELEASE.2025-09-07T16-13-09Z/minio-20250907161309.0.0-1.x86_64.rpm minio.rpm
+install_if_missing certgen https://github.com/minio/certgen/releases/download/v1.3.0/certgen_1.3.0_linux_amd64.rpm certgen.rpm
 
 rm -rf mcli.rpm minio.rpm certgen.rpm
 

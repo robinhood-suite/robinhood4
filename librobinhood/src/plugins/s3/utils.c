@@ -24,7 +24,7 @@
 #include "s3_wrapper.h"
 #include "s3_internals.h"
 
-char *
+struct s3_object *
 get_next_object(struct s3_iterator *s3_iter)
 {
     int64_t *curr_bkt_id = &s3_iter->bkt_data.current_id;
@@ -44,7 +44,8 @@ get_next_object(struct s3_iterator *s3_iter)
                 return NULL;
             }
 
-            s3_delete_list(s3_iter->obj_data.length, s3_iter->obj_data.list);
+            s3_delete_object_list(s3_iter->obj_data.length,
+                                  s3_iter->obj_data.list);
             s3_get_object_list(s3_iter->bkt_data.list[*curr_bkt_id],
                                &s3_iter->obj_data.length,
                                &s3_iter->obj_data.list);
@@ -53,7 +54,7 @@ get_next_object(struct s3_iterator *s3_iter)
     } else {
         (*curr_obj_id)++;
     }
-    return s3_iter->obj_data.list[*curr_obj_id];
+    return &s3_iter->obj_data.list[*curr_obj_id];
 }
 
 static int
@@ -125,7 +126,7 @@ s3_iter_next(void *iterator)
     struct rbh_statx statx = {0};
     struct rbh_id parent_id;
     char *current_bucket;
-    char *current_object;
+    struct s3_object *current_object;
     struct rbh_id id;
     char *full_path;
     size_t md_size;
@@ -139,14 +140,14 @@ s3_iter_next(void *iterator)
 
     current_bucket = s3_iter->bkt_data.list[s3_iter->bkt_data.current_id];
 
-    rc = s3_create_metadata(current_bucket, current_object);
-    if (rc)
+    if (!s3_fetch_user_metadata(current_bucket, current_object->key))
         return NULL;
 
-    length = strlen(current_bucket) + strlen(current_object) + 2;
+    length = strlen(current_bucket) + strlen(current_object->key) + 2;
     full_path = xmalloc(length);
 
-    rc = snprintf(full_path, length, "%s/%s", current_bucket, current_object);
+    rc = snprintf(full_path, length, "%s/%s", current_bucket,
+                  current_object->key);
     if (rc == -1)
         goto err;
 
@@ -157,8 +158,8 @@ s3_iter_next(void *iterator)
     parent_id.size = 0;
 
     statx.stx_mask = RBH_STATX_SIZE | RBH_STATX_MTIME;
-    statx.stx_size = s3_get_size();
-    statx.stx_mtime.tv_sec = s3_get_mtime();
+    statx.stx_size = current_object->size;
+    statx.stx_mtime.tv_sec = current_object->mtime;
     statx.stx_mtime.tv_nsec = 0;
 
     rc = fill_path(full_path, &ns_pairs, s3_iter->values);
@@ -188,7 +189,7 @@ s3_iter_next(void *iterator)
     inode_xattrs.pairs = inode_pairs;
     inode_xattrs.count = count;
 
-    fsentry = rbh_fsentry_new(&id, &parent_id, current_object, &statx,
+    fsentry = rbh_fsentry_new(&id, &parent_id, current_object->key, &statx,
                               &ns_xattrs, &inode_xattrs, NULL);
 
 err:

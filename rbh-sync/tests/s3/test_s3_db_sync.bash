@@ -21,49 +21,61 @@ rbh_sync_s3()
 minio_setup()
 {
     export MC_INSECURE=1
-    yes | mc alias set local https://127.0.0.1:9000 minioadmin minioadmin
+    export MC_HOST_local="https://minioadmin:minioadmin@127.0.0.1:9000"
 }
 
 ################################################################################
 #                                    TESTS                                     #
 ################################################################################
 
-test_sync()
+test_sync_content()
 {
+    # Cover in a single sync the basic checks that used to each rebuild and
+    # resync the same fixture: metadata, size and mtime of an object, and
+    # buckets with objects alongside empty ones.
+    truncate -s 1025 test_obj
     mc mb local/test-bucket
-    touch test_obj
-    mc cp test_obj local/test-bucket
-    rbh_sync_s3 "" "rbh:$db:$testdb"
-
-    find_attribute '"ns.name":"test_obj"'
-    find_attribute '"ns.xattrs.path":"test-bucket/test_obj"'
-}
-
-test_sync_size()
-{
-    truncate -s 1025 "test_obj"
-    mc mb local/test-bucket
-    mc cp test_obj local/test-bucket
+    mc cp --attr "test_metadata1=test_value1;test_metadata2=test_value2" \
+          test_obj local/test-bucket/test_obj
     local length=$(stat -c %s "test_obj")
+    rm test_obj
 
-    rbh_sync_s3 "" "rbh:$db:$testdb"
-    find_attribute '"ns.xattrs.path":"test-bucket/test_obj"' \
-                   '"statx.size" : '$length
-}
+    for i in `seq 1 7`
+    do
+        mc mb local/test-bucket-$i
+    done
 
-test_sync_mtime()
-{
-    mc mb local/test-bucket
     touch test_obj
-    mc cp test_obj local/test-bucket
+    for i in `seq 1 5`
+    do
+        mc cp test_obj local/test-bucket-$i/test_obj_$i
+    done
+
+    mc cp test_obj local/test-bucket-3/test_obj_3-
 
     rbh_sync_s3 "" "rbh:$db:$testdb"
 
     local filemtime=$(mc stat local/test-bucket/test_obj | grep "Date" | \
-                      awk -F" : " '{print $2}'  | xargs -I {} date -d "{}" +%s)
+                      awk -F" : " '{print $2}' | xargs -I {} date -d "{}" +%s)
 
-    find_attribute '"statx.mtime.sec":NumberLong('$filemtime')' \
-                   '"ns.name":"test_obj"'
+    find_attribute '"ns.name":"test_obj"' \
+                   '"ns.xattrs.path":"test-bucket/test_obj"' \
+                   '"statx.size" : '$length \
+                   '"statx.mtime.sec":NumberLong('$filemtime')' \
+                   '"xattrs.user_metadata.test_metadata1":"test_value1"' \
+                   '"xattrs.user_metadata.test_metadata2":"test_value2"'
+
+    for i in `seq 1 5`
+    do
+        find_attribute '"ns.name":"test_obj_'$i'"'
+    done
+
+    find_attribute '"ns.name":"test_obj_3-"'
+
+    for i in 2 3 4
+    do
+        find_attribute '"ns.name":"test_obj_'$i'"'
+    done
 }
 
 test_sync_empty()
@@ -88,64 +100,6 @@ test_sync_empty_bucket()
     fi
 }
 
-test_sync_custom_metadata()
-{
-    mc mb local/test-bucket
-    touch test_obj
-    mc cp --attr "test_metadata1=test_value1;test_metadata2=test_value2" \
-                  test_obj local/test-bucket/test_obj
-    rm test_obj
-
-    rbh_sync_s3 "" "rbh:$db:$testdb"
-    find_attribute '"ns.name":"test_obj"'
-    find_attribute '"xattrs.user_metadata.test_metadata1":"test_value1"'
-    find_attribute '"xattrs.user_metadata.test_metadata2":"test_value2"'
-}
-
-test_sync_multi_buckets()
-{
-    touch test_obj
-
-    for i in `seq 1 5`
-    do
-        mc mb local/test-bucket-$i
-        mc cp test_obj local/test-bucket-$i/test_obj_$i
-    done
-
-    rbh_sync_s3 "" "rbh:$db:$testdb"
-
-    for i in `seq 1 5`
-    do
-        find_attribute '"ns.name":"test_obj_'$i'"'
-    done
-}
-
-test_sync_mixed_buckets()
-{
-    touch test_obj
-
-    for i in `seq 1 5`
-    do
-        mc mb local/test-bucket-$i
-    done
-
-    for i in 2 3 4
-    do
-        mc cp test_obj local/test-bucket-$i/test_obj_$i
-    done
-
-    mc cp test_obj local/test-bucket-3/test_obj_3-
-
-    rbh_sync_s3 "" "rbh:$db:$testdb"
-
-    find_attribute '"ns.name":"test_obj_3-"'
-
-    for i in 2 3 4
-    do
-        find_attribute '"ns.name":"test_obj_'$i'"'
-    done
-}
-
 test_sync_branch()
 {
     local bucket_1="test-bucket-1"
@@ -168,14 +122,14 @@ test_sync_branch()
 
     rbh_sync_s3 "#$bucket_1" "rbh:$db:$testdb"
 
-    find_attribute '"ns.name":"'$object_1'"'
-    find_attribute '"ns.xattrs.path":"'$bucket_1/$object_1'"'
+    find_attribute '"ns.name":"'$object_1'"' \
+                   '"ns.xattrs.path":"'$bucket_1/$object_1'"'
     ! (find_attribute '"ns.xattrs.path":"'$bucket_2/$object_2'"')
 
     rbh_sync_s3 "#$bucket_2" "rbh:$db:$testdb"
 
-    find_attribute '"ns.name":"'$object_2'"'
-    find_attribute '"ns.xattrs.path":"'$bucket_2/$object_2'"'
+    find_attribute '"ns.name":"'$object_2'"' \
+                   '"ns.xattrs.path":"'$bucket_2/$object_2'"'
 }
 
 test_sync_valid_uri()
@@ -186,8 +140,8 @@ test_sync_valid_uri()
 
     rbh_sync "rbh://minioadmin:minioadmin@127.0.0.1:9000/s3:" "rbh:$db:$testdb"
 
-    find_attribute '"ns.name":"test_obj"'
-    find_attribute '"ns.xattrs.path":"test-bucket/test_obj"'
+    find_attribute '"ns.name":"test_obj"' \
+                   '"ns.xattrs.path":"test-bucket/test_obj"'
 }
 
 test_sync_partial_uri()
@@ -198,8 +152,8 @@ test_sync_partial_uri()
 
     rbh_sync "rbh://127.0.0.1:9000/s3:" "rbh:$db:$testdb"
 
-    find_attribute '"ns.name":"test_obj"'
-    find_attribute '"ns.xattrs.path":"test-bucket/test_obj"'
+    find_attribute '"ns.name":"test_obj"' \
+                   '"ns.xattrs.path":"test-bucket/test_obj"'
 }
 
 test_sync_invalid_uri()
@@ -207,14 +161,9 @@ test_sync_invalid_uri()
     mc mb local/test-bucket
     touch test_obj
     mc cp test_obj local/test-bucket
-    local error_message="The Access Key Id you \
-                         provided does not exist in our records"
 
-    local output=$(rbh_sync \
-                   "rbh://wrong-user:wrong-password@127.0.0.1:9000/s3:"
-                   "rbh:$db:$testdb" 2>&1)
-
-    if echo "$output" | grep -q "$error_message"; then
+    if rbh_sync "rbh://wrong-user:wrong-password@127.0.0.1:9000/s3:" \
+                "rbh:$db:$testdb" 2>/dev/null; then
         error "Sync with URI containing wrong informations should " \
               "have failed"
     fi
@@ -223,25 +172,25 @@ test_sync_invalid_uri()
 test_sync_with_region()
 {
     local conf="test_conf"
-    local error_message="Failed to connect to s3.eu-west-3.amazonaws.com"
-
-    touch $conf
 
 cat > $conf <<EOF
 s3:
   region : "eu-west-3"
   user: minioadmin
   password: minioadmin
+  connect_timeout_ms : "500"
 EOF
 
-    local output=$(rbh_sync --config "$conf" "rbh:s3:" "rbh:$db:$testdb")
+    local output
+    output=$(rbh_sync --config "$conf" "rbh:s3:" "rbh:$db:$testdb" 2>&1) \
+        || true
 
-    if echo "$output" | grep -q "$error_message"; then
-        error "Sync with no address and a port should try to connect to the" \
-              "aws server of the region"
+    if ! grep -q "Failed to retrieve bucket list" <<< "$output"; then
+        error "Sync with a region and no address should have tried to " \
+              "reach the region's endpoint"
     fi
 
-    rm -rf conf.yaml
+    rm -f "$conf"
 }
 
 ################################################################################
@@ -253,9 +202,7 @@ minio_teardown()
     mc rb --force --dangerous local
 }
 
-declare -a tests=(test_sync test_sync_size test_sync_mtime test_sync_empty
-                  test_sync_empty_bucket test_sync_custom_metadata
-                  test_sync_multi_buckets test_sync_mixed_buckets
+declare -a tests=(test_sync_content test_sync_empty test_sync_empty_bucket
                   test_sync_valid_uri test_sync_partial_uri
                   test_sync_with_region)
 
