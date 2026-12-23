@@ -1,3 +1,8 @@
+# RPM jobs. See gitlab-ci/README.md for the test environment and the package
+# testing flow.
+
+# Both RPM jobs run on the Ocean 8.10 VM image and need a virtual machine for
+# the same reasons as the test jobs in ci.yml.
 .common_rpm_test:
     image: "gitlab-ocean8.10"
     extends: [.common]
@@ -6,6 +11,11 @@
         CI_CCC_WITH_VM: "true"
 
 
+# Build the RPMs from the current tree with ACL, MPI, MFU, Lustre and LDISKFS
+# enabled and hand them to RPM Tests as artifacts. The tests do not run here
+# (`--no-test`): they run in the second job against the installed packages.
+# S3 stays out of the RPM flow because its AWS SDK dependency is built from
+# source by install_s3.sh rather than provided as a distribution package.
 RPM Generation:
     stage: rpm
     extends: [.common_rpm_test]
@@ -26,6 +36,13 @@ RPM Generation:
             - rpms/*
         expire_in: 1 day
 
+# Install the generated RPMs and run the component suites against the commands
+# and plugins they install. `--no-compile` keeps the Meson configuration and
+# test registration without building the tree, so the test scripts fall back to
+# the installed binaries; `--no-unit` skips the `*-unit` suites, whose test
+# binaries are compiled against the source tree and are not shipped in the
+# RPMs. rbh-policy is not run because its tests load librobinhood and the tools
+# from the build directory rather than from the installed packages.
 RPM Tests:
     stage: rpm
     extends: [.common_rpm_test]

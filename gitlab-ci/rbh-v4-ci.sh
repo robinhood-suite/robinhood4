@@ -1,6 +1,8 @@
-#!/bin/bash
+#!/bin/bash -e
 
-set -xe
+# Load helper utilities
+REPO_ROOT=$(git rev-parse --show-toplevel)
+. $REPO_ROOT/gitlab-ci/utilities.sh
 
 sudo ./gitlab-ci/rm_mongo.sh && sudo systemctl start mongod
 

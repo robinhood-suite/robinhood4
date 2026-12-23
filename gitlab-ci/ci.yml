@@ -1,3 +1,10 @@
+# Test jobs. See gitlab-ci/README.md for the environment they set up and the
+# suites they run.
+
+# Both test job definitions run on the Ocean 8.10 VM image. They need a
+# virtual machine rather than a container: the suites require root privileges,
+# Lustre kernel modules, a mountable test filesystem and systemd services
+# (MongoDB, MinIO).
 .common_simple_test:
     image: "gitlab-ocean8.10"
     extends: [.common]
@@ -6,6 +13,18 @@
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
 
+# One job per backend/feature combination, each on its own VM. rbh-v4-ci.sh
+# starts from a minimal build (every optional Meson feature disabled, MongoDB
+# always built), enables only the options of the entry, then runs every
+# component's suite (`--all-commands`). Isolating each configuration keeps a
+# failure attributable to one feature and lets the eight jobs run in
+# parallel. Paired options are exercised together: MFU builds on MPI,
+# LDISKFS uses the Lustre test environment, and S3+MPI builds the S3 MPI
+# iterator.
+#
+# SELinux is held back until the runner can boot prebuilt VM images: its
+# tests require switching SELinux to the MLS policy, which needs a reboot
+# (see install-dependencies.sh --selinux).
 Simple backend tests:
     stage: simple
     extends: [.common_simple_test]
@@ -24,6 +43,8 @@ Simple backend tests:
     script:
         - ./gitlab-ci/rbh-v4-ci.sh --all-commands $BACKENDS
 
+# Container-based variant of the full job, kept for reference; the test
+# suites need the VM capabilities described above.
 #Docker CI:
 #    stage: full
 #    extends: [.common]
@@ -34,6 +55,12 @@ Simple backend tests:
 #    script:
 #        - ./gitlab-ci/rbh-v4-ci.sh --all-commands --mpi --s3
 
+# Full integration job: installs the complete dependency set, mounts the
+# Lustre test filesystem and starts MinIO, then builds with ldiskfs, lustre,
+# man, mfu, mpi, s3, selinux and acl enabled at once and runs every component
+# suite. It catches interactions between features that the isolated matrix
+# entries cannot see, and also builds the man pages with Sphinx. It runs
+# after the simple matrix so focused failures surface first.
 Ocean-8.10 CI:
     stage: full
     image: "gitlab-ocean8.10"

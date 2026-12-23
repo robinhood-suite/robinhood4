@@ -1,37 +1,71 @@
-stages:
-    - review
-    - simple
-    - full
-    - rpm
-    - sync
+# RobinHood 4 CI
+#
+# Merge requests get an AI code review, a matrix of focused backend builds
+# and tests, an all-features integration run on the Ocean 8.10 VM image and
+# RPMs built from the tree, installed and tested; a failed merge request
+# pipeline also gets an AI failure diagnosis. Manual pipelines run the same
+# test and RPM jobs on demand. Changes pushed to main are mirrored to the
+# public GitHub repository; feature branches are tested through their merge
+# request.
+#
+# Test jobs run in virtual machines on the storage-dev runner because the
+# suites need root privileges, Lustre kernel modules, mounted filesystems and
+# systemd services (MongoDB, MinIO). The scripts and the test environment are
+# described in gitlab-ci/README.md.
 
+stages:
+    - review    # AI review of the merge request diff
+    - simple    # focused per-backend builds, one VM per matrix entry
+    - full      # all features enabled together on Ocean 8.10
+    - rpm       # RPMs built from the tree, then installed and tested
+    - sync      # mirror main to GitHub
+
+# Every test job runs on the storage-dev CCC runner. The full and RPM jobs
+# install large dependency stacks and run many suites, so they get a longer
+# ceiling than the default timeout.
 .common:
     tags: [storage-dev]
     timeout: "3 hours"
 
+# Allocation parameters for the storage-dev runner's CCC batch jobs:
+# non-regression partition, 16 cores, two-hour time limit. These names are
+# the runner's convention; no script in the repository reads them. Individual
+# jobs select VM mode through CI_CCC_WITH_VM/CI_CCC_WITH_DOCKER.
 variables:
     CI_CCC_PARTITION: "nonreg"
     CI_CCC_NUM_CORES: "16"
     CI_CCC_TIMELIMIT: "120"
 
 include:
+    # Review the merge request diff with the AI review component; review
+    # progress is streamed into the job log. The simple backend matrix starts
+    # alongside it, without waiting for the review.
     - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       inputs:
         stream_logs: true
+    # Test jobs: backend matrix and full integration run for merge requests
+    # and on demand from the web UI.
     - local: '/gitlab-ci/ci.yml'
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_PIPELINE_SOURCE == "web"
+    # RPM jobs: build RPMs from the tree, install them and run the suites
+    # against the installed packages, for merge requests and manual pipelines.
     - local: '/gitlab-ci/rpm.yml'
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_PIPELINE_SOURCE == "web"
+    # When a merge request pipeline fails, post an AI diagnosis of the failed
+    # jobs on the merge request; green pipelines skip it.
     - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
+# Mirror main to the public GitHub repository. Pushes to main only run this
+# job; tests are run through merge requests. A manual pipeline can trigger
+# the mirror as well.
 Sync to Github:
     stage: sync
     rules:
