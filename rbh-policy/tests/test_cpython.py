@@ -8,6 +8,9 @@ import unittest
 from unittest import mock
 import ctypes
 import os
+import yaml
+from datetime import datetime
+from enum import IntEnum
 
 build_lib_path = os.environ.get("BUILD_LIB_PATH")
 if not build_lib_path:
@@ -38,8 +41,12 @@ from rbhpolicy.config.cpython import (
     set_config_override,
     config,
     make_c_policy,
+    make_c_parameters,
+    RbhDeleteParams,
+    RbhLogParams,
 )
 from rbhpolicy.config.policy import Policy, Rule
+from rbhpolicy.config.utils import builtin_action_parameters
 import rbhpolicy.config.entities as entities
 from rbhpolicy.config.config_validator import validate_config
 
@@ -186,6 +193,212 @@ class TestMakeCPolicy(unittest.TestCase):
                 make_c_policy(policy)
 
         self.assertIn("faulty_rule", str(ctx.exception))
+
+    def test_incompatible_parameters(self):
+        # second line of defense for the conversion layer: parameters
+        # incompatible with the action must be rejected by make_c_policy
+        # itself, even if they were injected after the Policy guard
+        # (e.g. by mutating the object)
+        policy = Policy("FaultyParamsPolicy", entities.User == "root",
+                        action="common:log", trigger=None,
+                        parameters={"format": "path=%P"})
+        policy.parameters = {"remove_empty_parent": True}
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("policy 'FaultyParamsPolicy'", str(ctx.exception),
+                      msg="conversion errors should name the policy")
+        self.assertIn("common:log", str(ctx.exception))
+        self.assertIn("does not support parameter(s): remove_empty_parent",
+                      str(ctx.exception))
+
+    def test_incompatible_rule_parameters_owner(self):
+        # same as above for a rule: the error must name the faulty rule,
+        # like the sibling filter-building conversion errors do
+        condition = entities.Size > "100MB"
+        rule = Rule(name="faulty_params_rule", condition=condition,
+                    action="common:delete",
+                    parameters={"remove_empty_parent": False})
+        rule.parameters = {"format": "path=%P"}
+        policy = Policy("FaultyPolicy", entities.User == "root",
+                        action="common:log", trigger=None, rules=[rule])
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("rule 'faulty_params_rule'", str(ctx.exception),
+                      msg="conversion errors should name the rule")
+        self.assertIn("does not support parameter(s): format",
+                      str(ctx.exception))
+
+    def test_invalid_count_value_owner(self):
+        # invalid parameter values (e.g. a non-integer count) are only
+        # detected at conversion time: they must carry the rule context
+        rule = Rule(name="bad_count_rule",
+                    condition=entities.User == "root",
+                    action="common:log",
+                    parameters={"count": "many"})
+        policy = Policy("FaultyCountPolicy", entities.User == "root",
+                        action="common:log", trigger=None, rules=[rule])
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("rule 'bad_count_rule'", str(ctx.exception),
+                      msg="conversion errors should name the rule")
+        self.assertIn("count parameter must be an integer",
+                      str(ctx.exception))
+
+    def test_untransportable_parameters(self):
+        # same second line of defense for values the C engine cannot
+        # parse back (e.g. datetime): reject them at conversion time
+        def archive(path, **kwargs):
+            return 0
+
+        policy = Policy("FaultyTypePolicy", entities.User == "root",
+                        action=archive, trigger=None,
+                        parameters={"tag": "ok"})
+        policy.parameters = {"when": datetime(2026, 1, 1)}
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("policy 'FaultyTypePolicy'", str(ctx.exception),
+                      msg="conversion errors should name the policy")
+        self.assertIn("cannot carry datetime", str(ctx.exception),
+                      msg="error should say the value type is not carried")
+
+    def test_subclass_parameters(self):
+        # subclasses (IntEnum, ...) pass isinstance checks but cannot
+        # be dumped: if they reach the conversion anyway (parameters
+        # mutated after the policy was built), the error must surface
+        # as a ValueError carrying the policy context, not escape as a
+        # raw yaml RepresenterError
+        class Level(IntEnum):
+            LOW = 1
+
+        def archive(path, **kwargs):
+            return 0
+
+        policy = Policy("FaultySubclassPolicy", entities.User == "root",
+                        action=archive, trigger=None,
+                        parameters={"tag": "ok"})
+        policy.parameters = {"level": Level.LOW}
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("policy 'FaultySubclassPolicy'", str(ctx.exception),
+                      msg="conversion errors should name the policy")
+        self.assertIn("subclass of int", str(ctx.exception),
+                      msg="error should name the base type")
+
+    def test_cmd_py_prefix_wins_over_builtin_verb(self):
+        # "cmd:delete" and "py:log" are a command and a Python
+        # function, not the built-in verbs: the conversion must
+        # produce generic parameters, not the delete/log structs
+        kind, _ = make_c_parameters("cmd:delete -f {}", {"count": 3})
+        self.assertEqual(kind, "generic",
+                         msg="cmd:delete is a command, not the built-in")
+
+        kind, _ = make_c_parameters("py:log", {"format": "%p"})
+        self.assertEqual(kind, "generic",
+                         msg="py:log is a Python function, not the built-in")
+
+        kind, _ = make_c_parameters("common:delete", {"count": 3})
+        self.assertEqual(kind, "delete",
+                         msg="common:delete must use the delete params")
+
+        kind, _ = make_c_parameters("lustre:log", {"format": "%p"})
+        self.assertEqual(kind, "log",
+                         msg="lustre:log must use the log params")
+
+    def test_builtin_non_string_parameter_values(self):
+        # non-string values of typed built-in parameters must raise a
+        # ValueError carrying the policy/rule context, not a raw
+        # AttributeError from str methods
+        policy = Policy("BadBuiltinValuePolicy", entities.User == "root",
+                        action="common:delete", trigger=None,
+                        parameters={"count": 3})
+        policy.parameters = {"remove_parents_below": 42}
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("policy 'BadBuiltinValuePolicy'", str(ctx.exception),
+                      msg="conversion errors should name the policy")
+        self.assertIn("remove_parents_below parameter must be a string",
+                      str(ctx.exception),
+                      msg="error should name the parameter and its type")
+
+        rule = Rule(name="bad_log_rule", condition=entities.User == "root",
+                    action="lustre:log", parameters={"format": 3})
+        policy = Policy("BadLogPolicy", entities.User == "root",
+                        action=None, trigger=None, rules=[rule])
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("rule 'bad_log_rule'", str(ctx.exception),
+                      msg="conversion errors should name the rule")
+        self.assertIn("format parameter must be a string",
+                      str(ctx.exception),
+                      msg="error should name the parameter and its type")
+
+        rule = Rule(name="bad_output_rule", condition=entities.User == "root",
+                    action="common:log", parameters={"output": 3})
+        policy = Policy("BadLogOutputPolicy", entities.User == "root",
+                        action=None, trigger=None, rules=[rule])
+
+        with self.assertRaises(ValueError) as ctx:
+            make_c_policy(policy)
+
+        self.assertIn("rule 'bad_output_rule'", str(ctx.exception),
+                      msg="conversion errors should name the rule")
+        self.assertIn("output parameter must be a string",
+                      str(ctx.exception),
+                      msg="error should name the parameter and its type")
+
+    def test_yaml_dump_failure_wrapped(self):
+        # defense in depth: if yaml.safe_dump() raises despite the
+        # upstream validation (e.g. an exotic unrepresentable value),
+        # the raw YAMLError must be wrapped in the ValueError the
+        # callers catch, not escape them
+        with mock.patch("yaml.safe_dump",
+                        side_effect=yaml.representer.RepresenterError(
+                                "cannot represent an object")):
+            with self.assertRaises(ValueError) as ctx:
+                make_c_parameters("py:archive", {"tag": "ok"})
+
+        self.assertIn("cannot serialize action parameters",
+                      str(ctx.exception),
+                      msg="dump failures should be reported as a "
+                          "configuration error")
+
+class TestParameterSync(unittest.TestCase):
+
+    def test_builtin_action_parameters_match_struct_fields(self):
+        """
+        builtin_action_parameters (utils.py) and the ctypes parameter
+        structs (cpython.py) must describe the same parameters.
+
+        They live in different modules because parameter validation must
+        not depend on ctypes/librobinhood.so, so their synchronization is
+        guarded here rather than derived: adding a field to a struct
+        without extending the table (or the other way around) must fail,
+        and so must reordering the fields, as the ctypes layout has to
+        match struct rbh_delete_params/rbh_log_params in
+        robinhood/action.h.
+        """
+        self.assertEqual(
+            builtin_action_parameters["delete"],
+            [name for name, _ in RbhDeleteParams._fields_],
+            msg="the delete parameter table and RbhDeleteParams diverged")
+        self.assertEqual(
+            builtin_action_parameters["log"],
+            [name for name, _ in RbhLogParams._fields_],
+            msg="the log parameter table and RbhLogParams diverged")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

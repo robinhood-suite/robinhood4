@@ -130,6 +130,55 @@ declare_policy(
         # Absolute paths must not leak into output
         self.assertNotIn(self.test_dir, output)
 
+    def test_log_action_default_format(self):
+        """
+        Verify that the log action prints the entry path (relative to
+        the start point, like rbh-find's default output) when no
+        'format' parameter is provided.
+        """
+        config_path = self._write_config("""
+from rbhpolicy.config.core import *
+
+config(
+    filesystem = "rbh:posix:{fs}",
+    database = "rbh:mongo:{db}",
+    evaluation_interval = "5s"
+)
+
+declare_policy(
+    name = "test_log_default_format_policy",
+    target = (Type == "f"),
+    action = action.log,
+    trigger = Always
+)
+""")
+
+        result = self._run_policy(config_path,
+                                  "test_log_default_format_policy")
+        self.assertEqual(result.returncode, 0,
+                         f"rbh-policy.py failed:\nstdout:\n{result.stdout}\n"
+                         f"stderr:\n{result.stderr}")
+
+        output = result.stdout
+
+        # the default format is the entry path (%p), like rbh-find's
+        # default output: relative to the start point
+        expected_files = [
+            "filedir/file1.txt",
+            "filedir/file2.log",
+            "filedir/file3.csv",
+            "filedir/test1/file4.bin",
+            "filedir/test1/file5.json",
+            "filedir/test1/file6.xml",
+            "filedir/test1/test2/file7.sh",
+            "filedir/test1/test2/file8.py",
+            "filedir/test1/test2/file9.dat",
+            "filedir/test1/test2/file10.big",
+        ]
+        for relpath in expected_files:
+            self.assertIn(f"LogAction | /{relpath}", output,
+                          f"Expected file not found in the log: {relpath}")
+
     def test_log_action_missing_action_field(self):
         """
         Verify that omitting the 'action' field in declare_policy
@@ -155,6 +204,113 @@ declare_policy(
         self.assertNotEqual(result.returncode, 0,
                             "rbh-policy.py should have failed when 'action' "
                             "is missing from declare_policy")
+
+    def test_incompatible_action_parameters(self):
+        """
+        Verify that parameters unsupported by the action make rbh-policy.py
+        fail instead of being silently ignored.
+        """
+        config_path = self._write_config("""
+from rbhpolicy.config.core import *
+
+config(
+    filesystem = "rbh:posix:{fs}",
+    database = "rbh:mongo:{db}",
+    evaluation_interval = "5s"
+)
+
+declare_policy(
+    name = "test_incompatible_params_policy",
+    target = (Type == "f"),
+    action = action.delete,
+    parameters = {"format": "path=%P"},
+    trigger = Always
+)
+""")
+
+        result = self._run_policy(config_path,
+                                  "test_incompatible_params_policy")
+        self.assertNotEqual(result.returncode, 0,
+                            "rbh-policy.py should have failed when the "
+                            "policy declares parameters unsupported by its "
+                            "action")
+        self.assertIn("does not support parameter(s): format",
+                      result.stderr,
+                      "the error should name the unsupported parameter")
+        self.assertIn("test_incompatible_params_policy", result.stderr,
+                      "the error should name the faulty policy")
+
+    def test_untransportable_action_parameter(self):
+        """
+        Verify that parameter values the C engine cannot parse back (e.g.
+        datetime, dumped with a !!timestamp tag) make rbh-policy.py fail
+        at configuration load time, instead of reaching the engine and
+        failing (or worse, crashing) at run time.
+        """
+        config_path = self._write_config("""
+from rbhpolicy.config.core import *
+from datetime import datetime
+
+config(
+    filesystem = "rbh:posix:{fs}",
+    database = "rbh:mongo:{db}",
+    evaluation_interval = "5s"
+)
+
+def archive(path, **kwargs):
+    return 0
+
+declare_policy(
+    name = "test_untransportable_params_policy",
+    target = (Type == "f"),
+    action = archive,
+    parameters = {"when": datetime(2026, 1, 1)},
+    trigger = Always
+)
+""")
+
+        result = self._run_policy(config_path,
+                                  "test_untransportable_params_policy")
+        self.assertNotEqual(result.returncode, 0,
+                            "rbh-policy.py should have failed on a "
+                            "parameter value the engine cannot parse")
+        self.assertIn("cannot carry datetime", result.stderr,
+                      "the error should say the value type is not carried")
+
+    def test_python_action_numeric_parameter(self):
+        """
+        Verify that int/float/bool parameters of Python actions are
+        rejected at configuration load time: the engine would deliver
+        them to the callable as their string representation.
+        """
+        config_path = self._write_config("""
+from rbhpolicy.config.core import *
+
+config(
+    filesystem = "rbh:posix:{fs}",
+    database = "rbh:mongo:{db}",
+    evaluation_interval = "5s"
+)
+
+def archive(path, **kwargs):
+    return 0
+
+declare_policy(
+    name = "test_py_numeric_params_policy",
+    target = (Type == "f"),
+    action = archive,
+    parameters = {"retention_days": 365},
+    trigger = Always
+)
+""")
+
+        result = self._run_policy(config_path,
+                                  "test_py_numeric_params_policy")
+        self.assertNotEqual(result.returncode, 0,
+                            "rbh-policy.py should have failed on a numeric "
+                            "parameter of a Python action")
+        self.assertIn("as their string representation", result.stderr,
+                      "the error should explain the degradation")
 
     def test_log_action_with_output(self):
         """

@@ -454,3 +454,289 @@ def normalize_action(action):
         f"Action must be a callable or a prefixed string, "
         f"got {type(action).__name__}"
     )
+
+# Parameter names supported by each built-in action, indexed by action
+# verb. Single source of truth for parameter validation: keep in sync
+# with RbhDeleteParams/RbhLogParams (_fields_) and make_c_parameters()
+# in cpython.py, and with struct rbh_delete_params/rbh_log_params in
+# robinhood/action.h. The lists are ordered like the structs' fields:
+# the ctypes layout must match the C struct, and test_cpython.py
+# detects order mismatches too. It cannot be derived from the ctypes
+# structs: cpython.py imports this module, and validation must stay
+# testable without librobinhood.so.
+builtin_action_parameters = {
+    "delete": ["remove_empty_parent", "remove_parents_below", "count"],
+    "log": ["format", "count", "output"],
+}
+
+# Value types carried to the C engine as YAML it can parse back, for
+# actions that only use parameters as command placeholders (cmd:) or do
+# not consume them at all: yaml.safe_dump() emits them as plain
+# scalars, which serialization.c's parse_value_type() accepts. This
+# deliberately excludes bytes: they serialize as a tagged !!binary
+# block scalar, and the cmd: substitution would inline their Python
+# repr (b'...'), so a (decoded) string must be passed instead.
+# Other types (datetime, set, ...) are dumped with a YAML tag the
+# engine refuses.
+# PyYAML looks representers up by exact type: subclasses of the types
+# below (IntEnum for int, str subclasses, ...) raise "cannot represent
+# an object" at dump time instead of being dumped, so validation
+# accepts these types and these types only.
+placeholder_parameter_types = (str, bool, int, float)
+
+# Container types allowed in cmd: parameters: yaml.safe_dump()
+# represents plain lists, tuples and string-keyed mappings, which the
+# engine reads back as sequences and maps. Same exact-type rule as
+# above: subclasses (OrderedDict, ...) cannot be dumped.
+container_parameter_types = (list, tuple, dict)
+
+# Value types actually delivered to Python actions (py:) as keyword
+# arguments. The engine parses int, float and bool as plain scalars,
+# i.e. RBH_VT_STRING, so they reach the function as their string
+# representation; and rbh_value_to_pyobject() (policyengine/python.c)
+# converts no container at all, so bytes, lists, tuples and dicts are
+# skipped at run time. Only strings survive the trip with their value
+# intact.
+python_parameter_types = (str,)
+
+def action_verb(action):
+    """
+    Extract the built-in verb of a normalized action string.
+
+    Mirrors the classification done by the C policy engine
+    (rbh_pe_parse_action): "cmd:..." and "py:..." actions are generic
+    (arbitrary parameters), "common:delete", "lustre:log", ... are
+    built-in actions identified by their verb.
+
+    Returns:
+        the verb (e.g. "delete", "log"), or None for generic actions
+    """
+    if not action or not isinstance(action, str):
+        return None
+
+    if action.startswith(("cmd:", "py:")):
+        return None
+
+    return action.split(":", 1)[-1]
+
+def _transportable_base(value):
+    """
+    Return the parameter type of which value is a subclass instance
+    (e.g. int for an IntEnum), or None.
+
+    yaml.safe_dump() looks representers up by exact type: subclasses of
+    the supported parameter types raise "cannot represent an object" at
+    dump time, even though they pass isinstance checks. The generic
+    parameter validation calls this to reject them with a message
+    telling to convert the value to a plain type.
+    """
+    types = placeholder_parameter_types + container_parameter_types
+
+    if type(value) in types:
+        return None
+
+    for base in types:
+        if isinstance(value, base):
+            return base
+
+    return None
+
+def _check_container_identity(name, value, prefix, seen):
+    """
+    Reject containers used more than once in the same action's
+    parameters.
+
+    yaml.safe_dump() emits YAML anchors and aliases for containers it
+    has already serialized, and the engine's parser supports neither;
+    self-referencing containers would also loop this validation (and
+    the dump) forever.
+
+    The empty tuple is exempt, mirroring PyYAML's ignore_aliases():
+    CPython shares a single () object, and the dump emits independent
+    empty sequences for it, without aliases.
+    """
+    if type(value) is tuple and not value:
+        return
+
+    if id(value) in seen:
+        raise ValueError(
+            f"{prefix}parameter '{name}': this {type(value).__name__} is "
+            f"used more than once (shared or self-referencing): the "
+            f"engine cannot parse the YAML aliases the serializer would "
+            f"emit; use distinct containers")
+
+    seen.add(id(value))
+
+def _validate_generic_value(name, value, prefix, python, seen):
+    # yaml.safe_dump() looks representers up by exact type: subclasses
+    # of the supported types (IntEnum for int, OrderedDict for dict, ...)
+    # raise "cannot represent an object" at dump time instead of being
+    # dumped. Catch them before the isinstance checks below, whichever
+    # action kind (cmd: or py:) applies.
+    base = _transportable_base(value)
+    if base is not None:
+        # for Python actions, converting to the plain base type is not
+        # enough: only strings are delivered, so point at a string
+        if python and base is not str:
+            raise ValueError(
+                f"{prefix}parameter '{name}': {type(value).__name__} is a "
+                f"subclass of {base.__name__} and cannot be serialized; "
+                f"Python actions only receive strings: convert it to str")
+        raise ValueError(
+            f"{prefix}parameter '{name}': {type(value).__name__} is a "
+            f"subclass of {base.__name__} and cannot be serialized; "
+            f"convert it to a plain {base.__name__}")
+
+    if python:
+        if isinstance(value, python_parameter_types):
+            return
+
+        if isinstance(value, (bool, int, float)):
+            raise ValueError(
+                f"{prefix}parameter '{name}': Python actions receive "
+                f"{type(value).__name__} values as their string "
+                f"representation; pass a string and convert it in the "
+                f"action")
+
+        raise ValueError(
+            f"{prefix}parameter '{name}': the engine cannot carry "
+            f"{type(value).__name__} values to Python actions; only "
+            f"strings are delivered")
+
+    # cmd: (or unknown) actions: parameters are command placeholders,
+    # anything the engine can parse back is fine
+    if value is None or isinstance(value, placeholder_parameter_types):
+        return
+
+    if isinstance(value, (list, tuple)):
+        _check_container_identity(name, value, prefix, seen)
+        for item in value:
+            _validate_generic_value(name, item, prefix, python, seen)
+        return
+
+    if isinstance(value, dict):
+        _check_container_identity(name, value, prefix, seen)
+        for key, item in value.items():
+            # same exact-type rule as for names: a str subclass cannot
+            # be dumped as a mapping key
+            if type(key) is not str:
+                raise ValueError(f"{prefix}parameter '{name}': mapping keys "
+                                 f"must be plain strings, got "
+                                 f"{type(key).__name__}")
+            _validate_generic_value(f"{name}.{key}", item, prefix, python,
+                                    seen)
+        return
+
+    raise ValueError(f"{prefix}parameter '{name}': unsupported value type "
+                     f"{type(value).__name__} (supported types: str, bool, "
+                     f"int, float, None, list, tuple, dict)")
+
+def _validate_generic_parameters(action, parameters, owner):
+    """
+    Check that generic action parameters can be carried to the C policy
+    engine.
+
+    cmd: actions (and unknown built-in verbs, which consume no
+    parameter) only substitute the string representation of each
+    parameter into the command line: any type the engine can parse
+    back is fine, including int, float and bool. Python actions
+    (``py:...``) receive the values as keyword arguments read back
+    from YAML, and only strings are delivered intact, so anything else
+    is rejected with an explanation instead of being silently degraded
+    or skipped at run time.
+
+    The parameters mapping itself, its keys and its values must be of
+    the exact supported types: subclasses (``IntEnum``,
+    ``OrderedDict``, ...) pass isinstance checks but the YAML
+    serializer cannot represent them, so they are rejected with a
+    message telling to convert them to plain values.
+    Containers must not be used more than once: the serializer would
+    emit YAML aliases the engine cannot parse. (Parameter names are
+    checked by validate_action_parameters, for every action kind.)
+
+    Raises:
+        ValueError: if a parameter value cannot be carried
+    """
+    prefix = f"{owner}: " if owner else ""
+    python = isinstance(action, str) and action.startswith("py:")
+    seen = set()
+
+    for name, value in parameters.items():
+        _validate_generic_value(name, value, prefix, python, seen)
+
+def validate_action_parameters(action, parameters, owner=None):
+    """
+    Check that parameters are compatible with the action they are attached to.
+
+    Built-in actions (``delete``, ``log``) only accept a fixed set of
+    parameter names. Passing any other name is a configuration error and
+    raises ValueError instead of silently dropping the parameter.
+    Generic actions accept arbitrary parameter names, but their values
+    must be of a type the engine can carry: only strings for Python
+    actions (everything else is degraded or dropped before reaching the
+    callable), any parsable type for cmd() placeholders. Parameters
+    themselves, values, names and mapping keys must be of the exact
+    supported types: subclasses (IntEnum, OrderedDict, ...) cannot be
+    serialized and are rejected.
+
+    Args:
+        action: normalized action string (e.g. "common:delete", "cmd:...")
+        parameters: dict of parameters attached to the action
+        owner: optional context string (e.g. "policy 'foo'") prefixed to
+               the error message
+
+    Raises:
+        TypeError: if parameters is neither None nor a dict
+        ValueError: if a parameter is not supported by the action, or
+                    cannot be carried to the C policy engine
+    """
+    if parameters is None:
+        parameters = {}
+
+    if not isinstance(parameters, dict):
+        message = f"parameters must be a dict, got {type(parameters).__name__}"
+        if owner:
+            message = f"{owner}: {message}"
+        raise TypeError(message)
+
+    # exact-type rule, same as for the values below: a dict subclass
+    # (OrderedDict, ...) passes the isinstance check but yaml.safe_dump()
+    # cannot represent it; reject it here with a message telling how to
+    # convert it, instead of failing at conversion time with a raw
+    # serialization error
+    if type(parameters) is not dict:
+        message = (f"parameters must be a plain dict, got "
+                   f"{type(parameters).__name__}: convert it with "
+                   f"dict(parameters)")
+        if owner:
+            message = f"{owner}: {message}"
+        raise ValueError(message)
+
+    # parameter names are checked for every action kind: the built-in
+    # branch below sorts and joins them, which would crash with a raw
+    # TypeError on non-strings instead of raising a proper error
+    for name in parameters:
+        if type(name) is not str:
+            message = (f"parameter names must be plain strings, "
+                       f"got {type(name).__name__}")
+            if owner:
+                message = f"{owner}: {message}"
+            raise ValueError(message)
+
+    verb = action_verb(action)
+
+    if verb in builtin_action_parameters:
+        allowed = builtin_action_parameters[verb]
+        unsupported = sorted(set(parameters) - set(allowed))
+        if unsupported:
+            message = (
+                f"action '{action}' does not support parameter(s): "
+                f"{', '.join(unsupported)}. Supported parameter(s): "
+                f"{', '.join(sorted(allowed))}"
+            )
+            if owner:
+                message = f"{owner}: {message}"
+            raise ValueError(message)
+        return
+
+    _validate_generic_parameters(action, parameters, owner)

@@ -50,9 +50,9 @@ def validate_rule(rule):
                         f"a callable, or a prefixed string like 'common:...'). "
                         f"Got {type(rule.action).__name__}")
 
-    if rule.parameters is not None and not isinstance(rule.parameters, dict):
-        raise TypeError(f"Rule parameters must be a dict, got "
-                        f"{type(rule.parameters).__name__}")
+    # rule.parameters is guaranteed to be a dict by Rule.__init__
+    # (validate_action_parameters), which reports errors with the rule
+    # context; no need to duplicate the check here.
 
 def validate_policy(name, condition, action, trigger, parameters=None,
                     rules=None, stopthreshold=None):

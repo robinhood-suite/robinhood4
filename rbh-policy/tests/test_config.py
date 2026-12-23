@@ -8,6 +8,7 @@
 import os
 import tempfile
 import shutil
+from datetime import datetime
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -15,7 +16,8 @@ from unittest import mock
 from rbhpolicy.config.config_loader import load_config, \
         CONFIG_DIR as ORIGINAL_CONFIG_DIR
 from rbhpolicy.config.fileclass import declare_fileclass
-from rbhpolicy.config.policy import Rule, declare_policy, rbh_policies
+from rbhpolicy.config.policy import Policy, Rule, declare_policy, \
+        rbh_policies
 from rbhpolicy.config.triggers.triggers import MirrorUserFileCount
 import rbhpolicy.config.entities as entities
 from importlib import import_module
@@ -168,6 +170,155 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(str(cm.exception),
             "Policy target must be a LogicalCondition instance, got str",
             msg="Should raise exact error for invalid Policy target type")
+
+    def test_incompatible_policy_parameters(self):
+        # Parameters that do not match the action are a configuration
+        # error: the policy engine must reject them instead of silently
+        # dropping them.
+        with self.assertRaises(ValueError) as ctx:
+            declare_policy(
+                name="InvalidParamsPolicy",
+                target=entities.User == "root",
+                action="common:delete",
+                trigger=None,
+                parameters={"format": "path=%P"})
+
+        self.assertIn("policy 'InvalidParamsPolicy'", str(ctx.exception),
+                      msg="error should cite the policy name")
+        self.assertIn("does not support parameter(s): format",
+                      str(ctx.exception),
+                      msg="error should cite the unsupported parameter")
+        self.assertNotIn("InvalidParamsPolicy", rbh_policies)
+
+    def test_incompatible_rule_parameters(self):
+        with self.assertRaises(ValueError) as ctx:
+            Rule(name="invalid_params_rule",
+                 condition=entities.User == "root",
+                 action="common:delete",
+                 parameters={"format": "path=%P"})
+
+        self.assertIn("rule 'invalid_params_rule'", str(ctx.exception),
+                      msg="error should cite the rule name")
+        self.assertIn("does not support parameter(s): format",
+                      str(ctx.exception),
+                      msg="error should cite the unsupported parameter")
+
+    def test_compatible_parameters_accepted(self):
+        # Building a policy with parameters matching its action must not
+        # raise (no filter is built here, hence no backend call)
+        policy = Policy("ValidParamsPolicy", entities.User == "root",
+                        action="common:delete", trigger=None,
+                        parameters={"remove_empty_parent": True,
+                                    "remove_parents_below": "/archive",
+                                    "count": 10})
+
+        self.assertEqual(policy.parameters["remove_empty_parent"], True)
+
+        rule = Rule(name="valid_params_rule",
+                    condition=entities.User == "root",
+                    action="common:log",
+                    parameters={"format": "path=%P", "count": 4})
+
+        self.assertEqual(rule.parameters["format"], "path=%P")
+
+    def test_generic_action_arbitrary_parameters(self):
+        # cmd: and py: actions take arbitrary parameters (placeholders,
+        # keyword arguments): none of them should be rejected
+        policy = Policy("CmdParamsPolicy", entities.User == "root",
+                        action="cmd:archive --level {lvl} {}",
+                        trigger=None,
+                        parameters={"lvl": 3, "tag": "archive"})
+
+        self.assertEqual(policy.parameters["lvl"], 3)
+
+    def test_untransportable_generic_parameter(self):
+        # a parameter value the C engine cannot parse back (e.g. datetime,
+        # dumped with a !!timestamp tag) must be rejected when the
+        # configuration is loaded, not reach the engine at run time
+        def archive(path, **kwargs):
+            return 0
+
+        with self.assertRaises(ValueError) as ctx:
+            Policy("FaultyTypePolicy", entities.User == "root",
+                   action=archive, trigger=None,
+                   parameters={"when": datetime(2026, 1, 1)})
+
+        self.assertIn("policy 'FaultyTypePolicy'", str(ctx.exception),
+                      msg="error should cite the policy name")
+        self.assertIn("cannot carry datetime", str(ctx.exception),
+                      msg="error should say the value type is not carried")
+
+    def test_python_action_numeric_parameter(self):
+        # Python actions receive int/float/bool parameters as their
+        # string representation: reject them at load time so the
+        # callable never sees a degraded value
+        def archive(path, **kwargs):
+            return 0
+
+        with self.assertRaises(ValueError) as ctx:
+            Policy("NumericParamPolicy", entities.User == "root",
+                   action=archive, trigger=None,
+                   parameters={"retention_days": 365})
+
+        self.assertIn("policy 'NumericParamPolicy'", str(ctx.exception),
+                      msg="error should cite the policy name")
+        self.assertIn("as their string representation", str(ctx.exception),
+                      msg="error should explain the degradation")
+
+    def test_non_dict_policy_parameters(self):
+        # parameters must be a dict before anything iterates it
+        with self.assertRaises(TypeError) as ctx:
+            Policy("BadParamsPolicy", entities.User == "root",
+                   action="common:log", trigger=None,
+                   parameters="format=%P")
+
+        self.assertIn("policy 'BadParamsPolicy'", str(ctx.exception),
+                      msg="error should cite the policy name")
+        self.assertIn("parameters must be a dict, got str",
+                      str(ctx.exception),
+                      msg="error should name the offending type")
+
+    def test_non_dict_rule_parameters(self):
+        with self.assertRaises(TypeError) as ctx:
+            Rule(name="bad_params_rule",
+                 condition=entities.User == "root",
+                 action="common:log",
+                 parameters=["format"])
+
+        self.assertIn("rule 'bad_params_rule'", str(ctx.exception),
+                      msg="error should cite the rule name")
+        self.assertIn("parameters must be a dict, got list",
+                      str(ctx.exception),
+                      msg="error should name the offending type")
+
+    def test_non_dict_cmd_action_parameters(self):
+        # validation must run before cmd: placeholder resolution: the
+        # substitution iterates parameters and used to crash with a
+        # raw AttributeError on non-dict values
+        with self.assertRaises(TypeError) as ctx:
+            Policy("BadCmdParamsPolicy", entities.User == "root",
+                   action="cmd:stat {lvl} {}", trigger=None,
+                   parameters="lvl=3")
+
+        self.assertIn("policy 'BadCmdParamsPolicy'", str(ctx.exception),
+                      msg="error should cite the policy name")
+        self.assertIn("parameters must be a dict, got str",
+                      str(ctx.exception),
+                      msg="error should name the offending type")
+
+        # falsy non-dict values must be rejected too, not silently
+        # emptied
+        with self.assertRaises(TypeError) as ctx:
+            Rule(name="bad_cmd_params_rule",
+                 condition=entities.User == "root",
+                 action="cmd:stat {lvl} {}",
+                 parameters=[])
+
+        self.assertIn("rule 'bad_cmd_params_rule'", str(ctx.exception),
+                      msg="error should cite the rule name")
+        self.assertIn("parameters must be a dict, got list",
+                      str(ctx.exception),
+                      msg="error should name the offending type")
 
     def test_unbuildable_policy_target(self):
         # A filter that fails to build (NULL) would match every entry,

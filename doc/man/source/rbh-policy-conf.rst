@@ -295,6 +295,12 @@ Supported ``delete`` parameters:
   Defines an upper floor for parent cleanup. Parent removal stops at this
   directory (it is preserved).
 
+- ``count`` (``int``, default ``0``)
+  Maximum number of entries the action applies to. ``0`` means no limit.
+
+Any other parameter is rejected with a configuration error when the policy
+is declared, instead of being silently ignored.
+
 Important:
 
 - ``remove_parents_below`` has effect only when ``remove_empty_parent`` is ``True``.
@@ -318,6 +324,22 @@ Log action behavior
 +++++++++++++++++++
 
 ``log`` prints matched entries for auditing/debugging.
+
+Supported ``log`` parameters:
+
+- ``format`` (string, default ``%p``)
+  Printf-like format string (e.g. ``"path=%P"``) used to render each
+  matched entry. Like ``rbh-find``, the entry path is printed when it
+  is not provided.
+
+- ``output`` (file path)
+  File the log lines are appended to. Defaults to standard output.
+
+- ``count`` (``int``, default ``0``)
+  Maximum number of entries the action applies to. ``0`` means no limit.
+
+Any other parameter is rejected with a configuration error when the policy
+is declared, instead of being silently ignored.
 
 Typical output includes:
 
@@ -364,6 +386,8 @@ Practical recommendations:
 
 - always accept ``path`` as first argument,
 - use keyword parameters (or ``**kwargs``) to receive values from ``parameters``,
+- only string values are carried to Python actions: pass numbers and
+  booleans as strings (e.g. ``"365"``) and convert them in the action,
 - return 0 on success.
 
 Constraints:
@@ -381,6 +405,24 @@ Main uses:
 - built-in action tuning (for example ``delete`` options),
 - ``cmd()`` placeholder substitution,
 - keyword arguments for Python callables.
+
+Validation behavior:
+
+- built-in actions only accept their supported parameters (see the
+  ``delete`` and ``log`` sections above); any other parameter raises a
+  configuration error when the policy or rule is declared, instead of
+  being silently ignored,
+- ``cmd()`` actions accept any parameter the engine can parse back:
+  strings, booleans, integers, floats, ``None``, lists, tuples and
+  nested string-keyed mappings. Other types (``bytes``, ``datetime``,
+  ``set``, ...) are rejected when the configuration is loaded,
+- parameter values, names and mapping keys must be of exactly the
+  supported types: subclasses such as ``IntEnum`` or ``OrderedDict``
+  are rejected too, as the engine's YAML serializer cannot represent
+  them (convert them to plain values),
+- Python actions only receive string parameters: the engine delivers
+  every other value degraded or not at all, so numbers and booleans
+  must be passed as strings and converted in the action.
 
 Examples:
 

@@ -21,6 +21,8 @@ from ctypes import (
 )
 from ctypes import CFUNCTYPE
 
+from rbhpolicy.config.utils import action_verb, validate_action_parameters
+
 STOP_CB_TYPE = CFUNCTYPE(c_int)
 
 # Keep references to callback wrappers alive to avoid GC while C may call them
@@ -96,6 +98,11 @@ librbh.rbh_collect_fsentries.restype = rbh_mut_iterator_p
 librbh.rbh_collect_fsentries.argtypes = [rbh_backend_p, rbh_filter_p,
                                          POINTER(RbhPolicySort)]
 
+# Keep the _fields_ of the two parameter structs below in sync with
+# builtin_action_parameters in utils.py and with struct
+# rbh_delete_params/rbh_log_params in robinhood/action.h, in the same
+# order: the ctypes layout must match the C struct. test_cpython.py
+# guards the Python-side synchronization, field order included.
 class RbhDeleteParams(Structure):
     _fields_ = [
         ("remove_empty_parent", c_bool),
@@ -148,7 +155,10 @@ def parse_count(raw):
 
 def make_c_parameters(action: str, params: dict):
     action = action or ""
-    verb = action.split(":", 1)[-1]  # "_:delete" -> "delete"
+    validate_action_parameters(action, params)
+    # Extract the built-in verb, mirroring rbh_pe_parse_action: cmd:/py:
+    # actions are generic, only delete/log have typed parameters
+    verb = action_verb(action)
 
     if verb == "delete":
         p = RbhDeleteParams()
@@ -156,6 +166,9 @@ def make_c_parameters(action: str, params: dict):
         p.count = parse_count(params.get("count"))
 
         below = params.get("remove_parents_below")
+        if below is not None and not isinstance(below, str):
+            raise ValueError("remove_parents_below parameter must be a "
+                             f"string, got {type(below).__name__}")
         if below and not below.startswith('/'):
             raise ValueError("remove_parents_below parameter must be absolute")
         p.remove_parents_below = below.encode() if below else None
@@ -166,18 +179,34 @@ def make_c_parameters(action: str, params: dict):
         p = RbhLogParams()
         p.count = parse_count(params.get("count"))
         log_format = params.get("format")
+        if log_format is not None and not isinstance(log_format, str):
+            raise ValueError(f"format parameter must be a string, got "
+                             f"{type(log_format).__name__}")
         p.format = log_format.encode() if log_format else None
         log_output = params.get("output")
+        if log_output is not None and not isinstance(log_output, str):
+            raise ValueError(f"output parameter must be a string, got "
+                             f"{type(log_output).__name__}")
         p.output = log_output.encode() if log_output else None
         return ("log", p)
 
-    yaml_bytes = yaml.safe_dump(params or {}).encode()
+    try:
+        yaml_bytes = yaml.safe_dump(params or {}).encode()
+    except yaml.YAMLError as e:
+        # defense in depth: validation rejects unserializable values,
+        # but a raw yaml error (e.g. a subclass instance that passed an
+        # isinstance check) would escape the (TypeError, ValueError)
+        # context wrapping of the callers
+        raise ValueError(f"cannot serialize action parameters: {e}") from None
     return ("generic", yaml_bytes)
 
 def make_c_rules(py_rules):
     arr = (RbhRule * len(py_rules))()
     for i, rule in enumerate(py_rules):
-        kind, value = make_c_parameters(rule.action, rule.parameters)
+        try:
+            kind, value = make_c_parameters(rule.action, rule.parameters)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"rule '{rule.name}': {e}") from None
         rule_filter = rule.to_filter()
         if rule_filter is None:
             raise ValueError(f"rule '{rule.name}': failed to build a "
@@ -197,7 +226,11 @@ def make_c_rules(py_rules):
 
 def make_c_policy(py_policy):
     rules_arr, rules_len = make_c_rules(py_policy.rules)
-    kind, value = make_c_parameters(py_policy.action, py_policy.parameters)
+    try:
+        kind, value = make_c_parameters(py_policy.action,
+                                        py_policy.parameters)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"policy '{py_policy.name}': {e}") from None
     c_policy = RbhPolicy()
     c_policy.name = py_policy.name.encode()
     policy_filter = py_policy.to_filter()

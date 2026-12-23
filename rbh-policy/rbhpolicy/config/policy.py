@@ -11,6 +11,7 @@ from rbhpolicy.config.utils import (
     normalize_action,
     resolve_cmd_action,
     normalize_policy_sort,
+    validate_action_parameters,
 )
 from rbhpolicy.config.triggers.triggers import normalize_trigger
 
@@ -22,11 +23,11 @@ class Rule:
             parameters=None):
         self.name = name
         self.condition = condition
+        action = normalize_action(action) if action is not None else None
+        validate_action_parameters(action, parameters,
+                                   owner=f"rule '{name}'")
         self.parameters = parameters or {}
-        self.action = resolve_cmd_action(
-            normalize_action(action) if action is not None else None,
-            self.parameters,
-        )
+        self.action = resolve_cmd_action(action, self.parameters)
         self._filter = None
 
     def to_filter(self):
@@ -54,11 +55,11 @@ class Policy:
             normalize_trigger(stopthreshold) if stopthreshold else None
         )
         self.sort = normalize_policy_sort(sort)
+        action = normalize_action(action) if action is not None else None
+        validate_action_parameters(action, parameters,
+                                   owner=f"policy '{name}'")
         self.parameters = parameters or {}
-        self.action = resolve_cmd_action(
-            normalize_action(action) if action is not None else None,
-            self.parameters,
-        )
+        self.action = resolve_cmd_action(action, self.parameters)
         self.rules = rules or []
         self._filter = None
 

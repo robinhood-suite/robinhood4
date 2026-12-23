@@ -51,13 +51,16 @@ logs = declare_fileclass(
 #
 # Signature must be: function(path, **kwargs)
 # - path is the absolute path of the matched entry.
-# - kwargs receives values from policy parameters.
+# - kwargs receives values from policy parameters; only string values
+#   are carried through the engine, so convert them here if needed.
 # Return 0 for success, non-zero for failure.
 def archive_with_metadata(path, retention_days=None, notify=False):
     """Example custom action callable used by a policy."""
-    print(
-        f"Archive {path} (retention_days={retention_days}, notify={notify})"
-    )
+    days = int(retention_days) if retention_days else 0
+    # only strings cross the engine: booleans arrive as "true"/"false"
+    # and the action itself converts them back
+    notify = str(notify).lower() in ("true", "1")
+    print(f"Archive {path} (retention_days={days}, notify={notify})")
     return 0
 
 
@@ -102,14 +105,16 @@ declare_policy(
 # Policy 3: custom business action.
 #
 # This shows how to call your own Python function and pass action-specific
-# parameters through the policy parameters dictionary.
+# parameters through the policy parameters dictionary. Only string values
+# are carried to Python actions: numbers and booleans are passed as
+# strings and converted in the action.
 declare_policy(
     name="custom_archive",
     target=(Type == "f") & (Size >= "1GB") & (LastAccess > "90d"),
     action=archive_with_metadata,
     trigger=Periodic("7d"),
     parameters={
-        "retention_days": 365,
-        "notify": True,
+        "retention_days": "365",
+        "notify": "true",
     },
 )

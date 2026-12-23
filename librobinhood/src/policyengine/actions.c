@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <error.h>
 #include <sysexits.h>
 
 #include "robinhood/policyengine/actions.h"
@@ -107,7 +106,9 @@ rbh_pe_parse_action(const char *action_str)
  *
  * This function sets the default action to RBH_ACTION_UNSET and allocates
  * the per-rule action array when the policy defines rules. All rule actions
- * are initialized to RBH_ACTION_UNSET.
+ * are initialized to RBH_ACTION_UNSET. The whole cache is always left in a
+ * state suitable for rbh_pe_actions_destroy(), even when the policy defines
+ * no rules.
  *
  * @param policy    the policy whose rules determine the cache size
  * @param cache     the action cache to initialize
@@ -121,6 +122,7 @@ rbh_pe_actions_init(const struct rbh_policy *policy,
 
     cache->default_count_used = 0;
     cache->rule_count_used = NULL;
+    cache->rule_actions = NULL;
 
     cache->rule_count = policy->rule_count;
 
@@ -168,6 +170,9 @@ rbh_pe_actions_destroy(struct rbh_action_cache *cache)
  *
  * @param parsed      the action whose params field will be filled
  * @param parameters  YAML parameter string, or NULL
+ *
+ * If the parameter string cannot be parsed, an error is reported and the
+ * action is marked as unsupported: it must not run without its parameters.
  */
 static void
 rbh_pe_load_action_params(struct rbh_action *parsed, const char *parameters)
@@ -180,9 +185,14 @@ rbh_pe_load_action_params(struct rbh_action *parsed, const char *parameters)
         return;
 
     /* Parse YAML into value_map using global context */
-    if (!rbh_action_parameters2value_map(parameters, &parsed->params.generic)) {
-        parsed->params.generic.pairs = NULL;
-        parsed->params.generic.count = 0;
+    if (!rbh_action_parameters2value_map(parameters,
+                                         &parsed->params.generic)) {
+        fprintf(stderr,
+                "Error: failed to parse action parameters '%s': %s\n",
+                parameters, rbh_strerror(errno));
+        /* Do not run the action without its parameters: mark it as
+         * unsupported so that rbh_pe_apply_action() refuses it. */
+        parsed->type = RBH_ACTION_UNKNOWN;
     }
 }
 
@@ -425,11 +435,10 @@ rbh_pe_log_action(const struct rbh_action *action,
     if (!entry || !f_ctx)
         return -1;
 
-    if (!format) {
-        fprintf(stderr, "Error: log action requires a 'format' parameter\n");
-        errno = EINVAL;
-        return -1;
-    }
+    /* like rbh-find's default action: print the entry path when no
+     * format is provided */
+    if (!format)
+        format = "%p";
 
     rc = rbh_action_format_fsentry(format, f_ctx, entry, "",
                                    details, sizeof(details));

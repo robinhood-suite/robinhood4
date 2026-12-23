@@ -39,6 +39,45 @@ action2string(enum rbh_action_type type)
     }
 }
 
+/* Parse the whole parameter string with a throw-away parser: the value
+ * parser used afterwards (parse_rbh_value_map()) aborts the process on
+ * syntax errors (parser_error()), which is not an option for
+ * user-provided action parameters.
+ */
+static bool
+yaml_syntax_is_valid(const char *parameters)
+{
+    yaml_parser_t parser;
+    yaml_event_t event;
+
+    if (yaml_parser_initialize(&parser) == 0) {
+        errno = ENOMEM;
+        return false;
+    }
+
+    yaml_parser_set_input_string(&parser, (const unsigned char *)parameters,
+                                 strlen(parameters));
+
+    while (true) {
+        if (yaml_parser_parse(&parser, &event) == 0) {
+            yaml_parser_delete(&parser);
+            errno = EINVAL;
+            return false;
+        }
+
+        if (event.type == YAML_STREAM_END_EVENT) {
+            yaml_event_delete(&event);
+            break;
+        }
+
+        yaml_event_delete(&event);
+    }
+
+    yaml_parser_delete(&parser);
+
+    return true;
+}
+
 bool
 rbh_action_parameters2value_map(const char *parameters,
                                 struct rbh_value_map *map)
@@ -47,7 +86,14 @@ rbh_action_parameters2value_map(const char *parameters,
     yaml_event_t event;
     bool success;
 
-    if (!parameters || !map)
+    if (!parameters || !map) {
+        errno = EINVAL;
+        return false;
+    }
+
+    /* catch syntax errors here: parse_rbh_value_map() exits on them,
+     * while user mistakes must be reported as EINVAL failures */
+    if (!yaml_syntax_is_valid(parameters))
         return false;
 
     yaml_parser_initialize(&parser);
@@ -58,14 +104,21 @@ rbh_action_parameters2value_map(const char *parameters,
     for (int i = 0; i < 2; i++) {
         if (!yaml_parser_parse(&parser, &event)) {
             yaml_parser_delete(&parser);
+            errno = EINVAL;
             return false;
         }
         yaml_event_delete(&event);
     }
 
     /* Parse the map directly */
+    errno = 0;
     success = parse_rbh_value_map(&parser, map, true);
     yaml_parser_delete(&parser);
+    /* the caller reports this failure through errno: clear it above so
+     * a stale value cannot leak into the diagnostic, and default to
+     * EINVAL on failure paths that do not set it themselves */
+    if (!success && errno == 0)
+        errno = EINVAL;
     return success;
 }
 
