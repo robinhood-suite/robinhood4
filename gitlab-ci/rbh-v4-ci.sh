@@ -4,7 +4,9 @@
 REPO_ROOT=$(git rev-parse --show-toplevel)
 . $REPO_ROOT/gitlab-ci/utilities.sh
 
+section_start "mongo_init" "MongoDB initialization for testing"
 sudo ./gitlab-ci/rm_mongo.sh && sudo systemctl start mongod
+section_end "mongo_init"
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -91,15 +93,19 @@ function option_enabled
 function lustre_setup
 {
     if lfs --version && ! df /mnt/lustre | grep lustre; then
+        section_start "lustre_setup" "Setup of the Lustre environment"
         sudo ./gitlab-ci/setup_lustre.sh &
         wait $!
+        section_end "lustre_setup"
     fi
 
     if ! pgrep -x lhsmtool_posix > /dev/null; then
         local LUSTRE_ROOT=/mnt/lustre
+        section_start "copytool_setup" "Starting the POSIX copytool for Lustre"
         sudo lhsmtool_posix -q --daemon --hsm-root /mnt/hsm --archive=1 $LUSTRE_ROOT
 
         trap -- "sudo pkill lhsmtool_posix" EXIT
+        section_end "copytool_setup"
     fi
 }
 
@@ -108,6 +114,7 @@ function s3_setup
     unset http_proxy
     unset https_proxy
 
+    section_start "s3_setup" "Setup of the S3 environment"
     if ! sudo systemctl status minio; then
         sudo mkdir -p /usr/certs
         certgen -host "127.0.0.1"
@@ -115,6 +122,7 @@ function s3_setup
         sudo mv public.crt /usr/certs/public.crt
         sudo systemctl start minio
     fi
+    section_end "s3_setup"
 }
 
 # ---------------------------------------------------------------------------
@@ -130,6 +138,7 @@ function setup_and_compile_meson_builddir
         meson_opts+=("-D$option=${options[$option]}")
     done
 
+    section_start "meson_setup" "Setup of the sources"
     if [ "$libasan" == "true" ]; then
         meson setup -Db_sanitize=address,undefined -Db_coverage=true \
                     "${meson_opts[@]}" --prefix="/usr" builddir
@@ -138,11 +147,14 @@ function setup_and_compile_meson_builddir
         meson setup -Dbuildtype=debugoptimized "${meson_opts[@]}" \
                     --prefix="/usr" builddir
     fi
+    section_end "meson_setup"
 
     cd builddir
 
     if [ "$no_compile" != "true" ]; then
+        section_start "meson_compile" "Compilation of the sources"
         meson compile
+        section_end "meson_compile"
     fi
 
     if [ "$rpm" == "true" ]; then
@@ -163,6 +175,7 @@ function run_suite
     shift
     local args=(--no-rebuild "--suite=$suite" "$@")
 
+    section_start "${suite}_tests" "Running '$suite' tests" "false"
     if option_enabled mpi; then
         # '_' is bash -c's dummy $0, the command to run is "$@".
         sudo -E bash -c 'source /etc/profile.d/modules.sh
@@ -171,6 +184,10 @@ function run_suite
     else
         sudo -E meson test "${args[@]}"
     fi
+
+    local rc=$?
+    section_end "${suite}_tests"
+    return $rc
 }
 
 # Run every suite of a test component, stopping at the first failure.

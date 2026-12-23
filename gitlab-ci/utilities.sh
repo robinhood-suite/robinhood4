@@ -3,6 +3,7 @@
 GREEN='\033[0;32m'
 ORANGE='\033[38;2;255;165;0m'
 RED='\033[0;31m'
+LIGHT_BLUE='\033[1;34m'
 NC='\033[0m'
 
 is_set() {
@@ -51,4 +52,22 @@ require_env() {
         _err error: required environment variable is not set: $1
         exit 1
     fi
+}
+
+# Functions for adding custom sections to outputs in Gitlab
+section_start () {
+    local section_title="${1}"
+    local section_description="${2:-$section_title}"
+    local collapsed="${3:-true}"
+
+    echo -e "${LIGHT_BLUE}"
+    printf '\e[0Ksection_start:%d:%s[collapsed=%s]\r\e[0K%s\n' "$(date +%s)" \
+        "$section_title" "$collapsed" "$section_description"
+    echo -e "${NC}"
+}
+
+section_end () {
+    local section_title="${1}"
+
+    printf '\e[0Ksection_end:%d:%s\r\e[0K\n' "$(date +%s)" "$section_title"
 }

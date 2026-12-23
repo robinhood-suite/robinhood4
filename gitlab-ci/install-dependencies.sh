@@ -61,7 +61,9 @@ dependencies=(attr
               valgrind
               vim)
 
+section_start "install_base_deps" "Installation of all basic dependencies"
 dnf install -y ${dependencies[@]}
+section_end "install_base_deps"
 dependencies=()
 
 add_ldiskfs_deps()
@@ -87,12 +89,16 @@ add_mpi_deps()
     dependencies+=(openmpi openmpi-devel)
 }
 
-install_s3_deps()
+install_minio_s3_deps()
 {
+    section_start "minio_s3_deps" "Installation of MinIO/S3 dependencies"
+
     set -e
     ./gitlab-ci/install_minio.sh
     ./gitlab-ci/install_s3.sh
     set +e
+
+    section_end "minio_s3_deps"
 }
 
 set_selinux_config()
@@ -112,7 +118,7 @@ do
             add_lustre_deps
             add_mfu_deps
             add_mpi_deps
-            install_s3_deps
+            install_minio_s3_deps
             ;;
         --acl)
             echo "No dependency required for ACL"
@@ -130,7 +136,7 @@ do
             add_mpi_deps
             ;;
         --s3)
-            install_s3_deps
+            install_minio_s3_deps
             ;;
         --selinux)
             set_selinux_config
@@ -145,7 +151,10 @@ do
 done
 
 if (( ${#dependencies[@]} != 0 )); then
+    section_start "install_added_deps" \
+        "Installation of all added dependencies"
     dnf install -y ${dependencies[@]}
+    section_end "install_added_deps"
 fi
 
 rm /usr/bin/python3
